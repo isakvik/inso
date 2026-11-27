@@ -360,15 +360,33 @@ animation_new :: proc(anims: ^q.Queue(Animation), lists: ^q.Queue(Animation_List
 }
 
 animation_new_in_domain :: proc(anims: ^q.Queue(Animation), lists: ^q.Queue(Animation_List), domain: Animation_Time_Domain, elems: ..Animation) -> Animation_List_ID {
-    at := anims.len
-    q.append_elems(anims, ..elems)
-
-    list := Animation_List{ at = at, num_animations = anims.len - at, time_domain = domain }
-    for &elem in elems {
-        list.extent = max(list.extent, (cast(^Base_Animation)&elem).end_time)
+    list := Animation_List{ at = anims.len, time_domain = domain }
+    for elem in elems {
+        animation_list_insert_by_start_time(anims, &list, elem)
     }
     q.append(lists, list)
     return Animation_List_ID(lists.len - 1)
+}
+
+animation_base :: proc(anim: ^Animation) -> ^Base_Animation {
+    return cast(^Base_Animation)anim
+}
+
+// note(isak): the list must end at the tail of anims. ties keep append order, so a later keyframe
+// with the same start time wins
+animation_list_insert_by_start_time :: proc(anims: ^q.Queue(Animation), list: ^Animation_List, anim: Animation) {
+    anim := anim
+    q.append(anims, anim)
+    list.num_animations += 1
+    list.extent = max(list.extent, animation_base(&anim).end_time)
+
+    entries := anims.data[list.at:list.at + list.num_animations]
+    insert_at := len(entries) - 1
+    for insert_at > 0 && animation_base(&entries[insert_at - 1]).start_time > animation_base(&anim).start_time {
+        entries[insert_at] = entries[insert_at - 1]
+        insert_at -= 1
+    }
+    entries[insert_at] = anim
 }
 
 // note(isak): normalized timings always loop over its whole [0,1] range, so loop_period_ms (being ms) has
@@ -500,8 +518,9 @@ render_drawable :: proc(d: ^Drawable, at_time: f64, parent_pos: vec2 = {0,0}) {
             continue
         }
 
-        t := f32((anim_time_at - base.start_time) / (base.end_time - base.start_time))
-        t = tween_apply(base.tween, min(t, 1))
+        keyframe_duration := base.end_time - base.start_time
+        progress := 1.0 if keyframe_duration <= 0 else min((anim_time_at - base.start_time) / keyframe_duration, 1)
+        t := tween_apply(base.tween, f32(progress))
 
         // note(isak): we don't set (override) attributes directly the same way osu SBs work, but i don't like it
         switch anim in animation {
@@ -602,7 +621,7 @@ render_drawable :: proc(d: ^Drawable, at_time: f64, parent_pos: vec2 = {0,0}) {
 
     if .STATIC_GEOMETRY in element.flags {
         r_bind_ssbo_raw(element.ssbo, element.ssbo_size, .VERTEX_BUFFER)
-        r_push_draw_mesh(i32(element.index_count))
+        r_push_draw_mesh(i32(element.index_count), tex)
         // note(isak): restore quad VERTEX_BUFFER for subsequent quad draws
         r_bind_tbo(&window.quad_store, .VERTEX_BUFFER)
     } else {

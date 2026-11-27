@@ -7,6 +7,8 @@ import gl "vendor:OpenGL"
 import sg "dep:sokol/gfx"
 
 
+texture_header_path :: "shaders/texture_header.glsl"
+
 quad_vs_path :: "shaders/quad.vs.glsl"
 quad_fs_path :: "shaders/quad.fs.glsl"
 
@@ -81,7 +83,7 @@ Shader_SSBO_Bind_Slot :: enum u32 {
     VERTEX_BUFFER,   // quad batch / circle geometry / user mesh geometry; binding 1
     TRANSFORMS,      // per-frame transform ring, indexed by Quad/Glyph_Quad transform_index; binding 2
     RESERVED_3,
-    TEXTURES,        // bindless texture handles; binding 4
+    RESERVED_4,
     INSTANCE_BUFFER, // slider instances; binding 5
     RESERVED_6,
     RESERVED_7,
@@ -159,7 +161,8 @@ Texture_Index :: struct {
 }
 
 /*
-    note(isak): these return indices into the bindless texture buffer.
+    note(isak): these return global texture slots: indices into window.gl_tex_id_table, which draws remap
+    to texture units (see texture_unit_map_assign).
 
         builtins | skin elements | map textures | render targets | skin frames
 
@@ -187,7 +190,7 @@ skin_frame_texture :: proc(skin_el: Skin_Element_Type, frame: int) -> u32 {
 // note(isak): map textures, render targets and skin frames all share the tail of the slot space, so a
 // frame-heavy skin eats into what a map can load
 max_user_textures :: proc() -> int {
-    return MAX_TEXTURE_HANDLES - len(Builtin_Texture_Slot) - len(Skin_Element_Type) - len(window.skin_frame_textures)
+    return MAX_TEXTURE_SLOTS - len(Builtin_Texture_Slot) - len(Skin_Element_Type) - len(window.skin_frame_textures)
 }
 
 
@@ -357,100 +360,40 @@ text_pipeline_desc :: proc(blend: Blend_Mode = .ALPHA) -> sg.Pipeline_Desc {
 //////////////////////////////////////////////////////
 // note(isak): texture api
 
-/*
-    note(isak): textures are initialized with bindless handles and written to a SSBO-based array. 
-    this array is indexed with three kinds of IDs:
-    - reserved slots
-    - skin slots
-    - map slots
-    only map slots are dynamic since the rest depends on what we handle in code, so we write those in during map load
-
-    todo(isak): i don't actually know the texture resource limits; every resource being active at the same time
-    may break horrifically down the line, but at that point we should have a decent amount of test scenes for me 
-    to write a packing system or another way of handling multi-texture draws that doesn't hit the limit
-*/
-prepare_textures_for_rendering :: proc() {
+// note(isak): global texture slot -> gl texture id. rebuild whenever a texture behind a slot is
+// recreated (window resize, skin swap, mapset load)
+texture_slot_lookup_rebuild :: proc() {
+    window.renderer.texture_unit_map.snapshot_dirty = true
     num_elements := len(Builtin_Texture_Slot)
 
-    if window.bindless_supported {
-        textures := &window.texture_buffer.data
-        textures[Builtin_Texture_Slot.WHITE] = window.white_texture.tex_handle
-        textures[Builtin_Texture_Slot.PROFILER] = window.profiler_texture.tex_handle
-        textures[Builtin_Texture_Slot.FONT_ATLAS] = window.font_atlas_texture.tex_handle
-        textures[Builtin_Texture_Slot.SLIDER_FRAMEBUFFER] = window.framebuffers[.SLIDERS].color_texture_handles[0]
-        textures[Builtin_Texture_Slot.BACKBUFFER] = window.framebuffers[.BACKBUFFER].color_texture_handles[0]
+    ids := &window.gl_tex_id_table
+    ids[Builtin_Texture_Slot.WHITE] = window.white_texture.tex_id
+    ids[Builtin_Texture_Slot.PROFILER] = window.profiler_texture.tex_id
+    ids[Builtin_Texture_Slot.FONT_ATLAS] = window.font_atlas_texture.tex_id
+    ids[Builtin_Texture_Slot.SLIDER_FRAMEBUFFER] = window.framebuffers[.SLIDERS].color_textures[0]
+    ids[Builtin_Texture_Slot.BACKBUFFER] = window.framebuffers[.BACKBUFFER].color_textures[0]
 
-        for skin_el in Skin_Element_Type {
-            textures[num_elements] = window.skin_textures[skin_el].tex_handle
-            num_elements += 1
-        }
-        for i in 0..<int(game.active_mapset.textures.len) {
-            if num_elements >= MAX_TEXTURE_HANDLES do break
-            textures[num_elements] = queue.get_ptr(&game.active_mapset.textures, uint(i)).tex_handle
-            num_elements += 1
-        }
-        for i in 0..<game.active_mapset.render_targets.len {
-            if num_elements >= MAX_TEXTURE_HANDLES do break
-            rt := queue.get_ptr(&game.active_mapset.render_targets, uint(i))
-            textures[num_elements] = rt.fbo.color_texture_handles[0]
-            num_elements += 1
-        }
-        for &frame in window.skin_frame_textures {
-            if num_elements >= MAX_TEXTURE_HANDLES do break
-            textures[num_elements] = frame.tex_handle
-            num_elements += 1
-        }
-        for i in 0..<num_elements {
-            if textures[i] > 0 {
-                gl.MakeTextureHandleResidentARB(textures[i])
-            }
-        }
-        window.textures_resident = true
-    } else {
-        ids := &window.tex_id_lookup
-        ids[Builtin_Texture_Slot.WHITE] = window.white_texture.tex_id
-        ids[Builtin_Texture_Slot.PROFILER] = window.profiler_texture.tex_id
-        ids[Builtin_Texture_Slot.FONT_ATLAS] = window.font_atlas_texture.tex_id
-        ids[Builtin_Texture_Slot.SLIDER_FRAMEBUFFER] = window.framebuffers[.SLIDERS].color_textures[0]
-        ids[Builtin_Texture_Slot.BACKBUFFER] = window.framebuffers[.BACKBUFFER].color_textures[0]
-
-        for skin_el in Skin_Element_Type {
-            ids[num_elements] = window.skin_textures[skin_el].tex_id
-            num_elements += 1
-        }
-        for i in 0..<int(game.active_mapset.textures.len) {
-            if num_elements >= MAX_TEXTURE_HANDLES do break
-            ids[num_elements] = queue.get_ptr(&game.active_mapset.textures, uint(i)).tex_id
-            num_elements += 1
-        }
-        for i in 0..<game.active_mapset.render_targets.len {
-            if num_elements >= MAX_TEXTURE_HANDLES do break
-            rt := queue.get_ptr(&game.active_mapset.render_targets, uint(i))
-            ids[num_elements] = rt.fbo.color_textures[0]
-            num_elements += 1
-        }
-        for &frame in window.skin_frame_textures {
-            if num_elements >= MAX_TEXTURE_HANDLES do break
-            ids[num_elements] = frame.tex_id
-            num_elements += 1
-        }
+    for skin_el in Skin_Element_Type {
+        ids[num_elements] = window.skin_textures[skin_el].tex_id
+        num_elements += 1
+    }
+    for i in 0..<int(game.active_mapset.textures.len) {
+        if num_elements >= MAX_TEXTURE_SLOTS do break
+        ids[num_elements] = queue.get_ptr(&game.active_mapset.textures, uint(i)).tex_id
+        num_elements += 1
+    }
+    for i in 0..<game.active_mapset.render_targets.len {
+        if num_elements >= MAX_TEXTURE_SLOTS do break
+        rt := queue.get_ptr(&game.active_mapset.render_targets, uint(i))
+        ids[num_elements] = rt.fbo.color_textures[0]
+        num_elements += 1
+    }
+    for &frame in window.skin_frame_textures {
+        if num_elements >= MAX_TEXTURE_SLOTS do break
+        ids[num_elements] = frame.tex_id
+        num_elements += 1
     }
 }
-
-cleanup_textures_for_rendering :: proc() {
-    if !window.bindless_supported do return
-    if !window.textures_resident do return
-
-    textures := &window.texture_buffer.data
-    num_elements := min(int(skin_frame_block_base()) + len(window.skin_frame_textures), MAX_TEXTURE_HANDLES)
-    for i in 0..<num_elements {
-        if textures[i] > 0 {
-            gl.MakeTextureHandleNonResidentARB(textures[i])
-        }
-    }
-    window.textures_resident = false
-}
-
 
 populate_slider_circle_vertices :: proc(geometry: ^Buffer(Slider_Vertex)) {
     #no_bounds_check {

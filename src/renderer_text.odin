@@ -99,10 +99,8 @@ text_init :: proc() {
 text_resize_callback :: proc(ctx: rawptr, w, h: int) {
     _texture_reinit(&window.font_atlas_texture, i32(w), i32(h), ctx)
 
-    // note(isak): reinit swaps in a fresh handle
-    if window.bindless_supported {
-        window.texture_buffer.data[Builtin_Texture_Slot.FONT_ATLAS] = window.font_atlas_texture.tex_handle
-    }
+    window.gl_tex_id_table[Builtin_Texture_Slot.FONT_ATLAS] = window.font_atlas_texture.tex_id
+    window.renderer.texture_unit_map.snapshot_dirty = true
 
     fs.__dirtyRectReset(cast(^fs.FontContext)ctx)
 }
@@ -193,10 +191,9 @@ text_submit_geometry :: proc(renderer: ^Renderer) {
         instance_count = 1
     )
 
-    // note(isak): for non-bindless text, assign font atlas to unit 0.
-    // must happen after r_push_draw so we populate the NEW draw's map, not the previous one.
-    // (text.vs.glsl hardcodes texIndex=0 in non-bindless mode)
-    if !window.bindless_supported {
-        texture_unit_map_assign(&renderer.texture_unit_map, builtin_texture(.FONT_ATLAS))
-    }
+    // note(isak): text.vs.glsl hardcodes texIndex=0, so the font atlas needs unit 0. must happen
+    // after r_push_draw so we populate the NEW draw's map, and the map persists across draws,
+    // so it starts fresh to guarantee the atlas lands on unit 0
+    texture_unit_map_reset(&renderer.texture_unit_map)
+    texture_unit_map_assign(&renderer.texture_unit_map, builtin_texture(.FONT_ATLAS))
 }

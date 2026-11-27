@@ -332,7 +332,6 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
         fast_reload_path = mapset_reload_map_data(game.active_mapset)
     }
     if !fast_reload_path {
-        cleanup_textures_for_rendering()
         if game.beatmap_active {
             mapset_free(game.active_mapset)
             game.beatmap_active = false
@@ -371,7 +370,7 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
         game.active_map = &game.active_mapset.osu_map
         game.active_inso_map = &game.active_mapset.inso_map
 
-        prepare_textures_for_rendering()
+        texture_slot_lookup_rebuild()
 
         if game.active_inso_map.use_backbuffer {
             fbo_clear(&window.framebuffers[.BACKBUFFER])

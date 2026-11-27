@@ -34,7 +34,7 @@ window: struct {
     mouse_needs_restore: bool,
 
     graphics_vendor: Graphics_Vendor,
-    bindless_supported: bool,
+    texture_unit_count: u8,
     transparent: bool,
 
     handle: ^sdl.Window,
@@ -72,12 +72,8 @@ window: struct {
     user_param_buffer: GL_Uniform_Buffer(User_Shader_Params),
     post_param_buffer: GL_Uniform_Buffer(Post_Pass_Params),
     circle_geo_buffer: GL_Buffer(Slider_Vertex),
-    texture_buffer: GL_Buffer(u64),
 
-    // note(isak): non-bindless fallback
-    tex_id_lookup: [MAX_TEXTURE_HANDLES]u32,
-
-    textures_resident: bool,
+    gl_tex_id_table: [MAX_TEXTURE_SLOTS]u32,
 
     white_texture: Texture,
     profiler_texture: Texture,
@@ -140,20 +136,17 @@ window_init :: proc(rect: Rect, mode: Window_Mode) {
     gl.ClipControl(gl.UPPER_LEFT, gl.ZERO_TO_ONE)
     gl.Enable(gl.SCISSOR_TEST)
 
-    window.bindless_supported = gl_has_extension("GL_ARB_bindless_texture")
-    log.infof("GL_ARB_bindless_texture: {}", window.bindless_supported ? "supported" : "not supported")
     log.infof("graphics driver: {} ({}) / {}",
         gl.GetString(gl.VENDOR), gl.GetString(gl.RENDERER), gl.GetString(gl.VERSION))
 
     window.graphics_vendor = gl_gpu_detect_vendor()
     
-    // note(isak): we've had igpus crash on shader compiles as well as hang at runtime because of shaders
-    // calling certain texture functions on bindless handles, so we blanket disable the bindless path
     // note(isak): intel igpus break scissored glClear vs ClipControl(UPPER_LEFT), see slider_render_path()
-    if window.graphics_vendor == .INTEL_INTEGRATED || window.graphics_vendor == .AMD_INTEGRATED {
-        log.infof("integrated gpu detected, forcing no-bindless fallback")
-        window.bindless_supported = false
-    }
+
+    fragment_texture_units: i32
+    gl.GetIntegerv(gl.MAX_TEXTURE_IMAGE_UNITS, &fragment_texture_units)
+    window.texture_unit_count = u8(clamp(fragment_texture_units, 16, MAX_TEXTURE_UNITS))
+    log.infof("texture units per draw: {} (driver reports {})", window.texture_unit_count, fragment_texture_units)
 
     win_x, win_y: i32
     sdl.GetWindowPosition(window.handle, &win_x, &win_y)

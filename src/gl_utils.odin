@@ -310,11 +310,9 @@ GL_Framebuffer :: struct {
     color_format: u32,
     color_filter: Texture_Filter,
     color_textures: [4]u32,
-    color_texture_handles: [4]Texture_Handle,
     color_texture_count: u32,
 
     depth_texture: u32,
-    depth_texture_handle: Texture_Handle,
     depth_texture_count: u32,
 
     w, h: i32,
@@ -338,9 +336,6 @@ fbo_init :: proc(color_texture_count, depth_texture_count: u32, w, h: i32, color
         result.color_textures[i] = t
         gl.TextureStorage3D(t, 1, color_format, w, h, 1)
         gl.NamedFramebufferTextureLayer(result.id, gl.COLOR_ATTACHMENT0 + i, t, 0, 0)
-        if window.bindless_supported {
-            result.color_texture_handles[i] = gl.GetTextureHandleARB(t)
-        }
     }
 
     assert(depth_texture_count <= 1)
@@ -349,9 +344,6 @@ fbo_init :: proc(color_texture_count, depth_texture_count: u32, w, h: i32, color
         result.depth_texture = t
         gl.TextureStorage3D(t, 1, gl.DEPTH32F_STENCIL8, w, h, 1)
         gl.NamedFramebufferTextureLayer(result.id, gl.DEPTH_ATTACHMENT, t, 0, 0)
-        if window.bindless_supported {
-            result.depth_texture_handle = gl.GetTextureHandleARB(t)
-        }
     }
 
     draw_buffers := [4]u32 { gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3 }
@@ -383,7 +375,6 @@ fbo_reinit :: proc(fb: ^GL_Framebuffer, new_w, new_h: i32) {
 }
 
 fbo_cleanup :: proc(fb: ^GL_Framebuffer) {
-    assert(!window.textures_resident, "fbo_cleanup: free a framebuffer inside a cleanup/prepare_textures_for_rendering bracket")
     gl.DeleteFramebuffers(1, &fb.id)
     gl.DeleteTextures(i32(fb.color_texture_count), raw_data(fb.color_textures[:]))
     gl.DeleteTextures(i32(fb.depth_texture_count), &fb.depth_texture)

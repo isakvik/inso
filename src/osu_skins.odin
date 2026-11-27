@@ -635,10 +635,9 @@ skin_rebind_graphics :: proc() {
 
 // todo(isak): @speed: should be able to free only skin textures
 skin_set_active :: proc(skin_path: string) {
-    cleanup_textures_for_rendering()
     skin_unload(game.active_skin)
     game.active_skin = skin_load(skin_path)
-    prepare_textures_for_rendering()
+    texture_slot_lookup_rebuild()
 }
 
 skin_rebind :: proc(skin_path: string) {

@@ -24,10 +24,11 @@ import posix "core:sys/posix"
 //   4. PATH (glslang, glslangValidator)
 
 Shader_Pair :: struct {
-	mapset: string,
-	name:   string,
-	vs:     string,
-	fs:     string,
+	mapset:         string,
+	name:           string,
+	vs:             string,
+	fs:             string,
+	texture_header: string,
 }
 
 join :: proc(elems: []string) -> string {
@@ -141,37 +142,57 @@ Validation_Result :: struct {
 	details: string,
 }
 
+// note(isak): mirrors _shader_inject_texture_header in the engine. validates at the GL 4.6 guaranteed
+// minimum of 16 units, so a constant index that only fits a 32-unit driver gets caught
+inject_texture_header :: proc(source, texture_header: string) -> string {
+	version_line_end, following_line_number := find_version_line(source)
+	header := fmt.tprintf("\n#define MAX_TEXTURE_UNITS 16\n{}\n#line {}\n", texture_header, following_line_number)
+	return strings.concatenate({source[:version_line_end], header, source[version_line_end:]}, context.temp_allocator)
+}
+
+find_version_line :: proc(source: string) -> (end_offset, following_line_number: int) {
+	offset, line_number := 0, 1
+	remaining := source
+	for line in strings.split_lines_after_iterator(&remaining) {
+		offset += len(line)
+		line_number += 1
+		if strings.has_prefix(strings.trim_left_space(line), "#version") {
+			return offset, line_number
+		}
+	}
+	return 0, 1
+}
+
 validate_pair :: proc(glslang: string, pair: Shader_Pair, tmp: string, index: int) -> (result: Validation_Result) {
-	name := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&name, "map_%d", index)
-	vert := join({tmp, strings.concatenate({strings.to_string(name), ".vert"}, context.temp_allocator)})
-	frag := join({tmp, strings.concatenate({strings.to_string(name), ".frag"}, context.temp_allocator)})
-
-	if cerr := os.copy_file(vert, pair.vs); cerr != nil {
-		return Validation_Result{details = fmt.aprintf("can't copy '%s': %v", pair.vs, cerr)}
+	vs_source, vs_err := os.read_entire_file_from_path(pair.vs, context.temp_allocator)
+	if vs_err != nil {
+		return Validation_Result{details = fmt.aprintf("can't read '%s': %v", pair.vs, vs_err)}
 	}
-	if cerr := os.copy_file(frag, pair.fs); cerr != nil {
-		return Validation_Result{details = fmt.aprintf("can't copy '%s': %v", pair.fs, cerr)}
+	fs_source, fs_err := os.read_entire_file_from_path(pair.fs, context.temp_allocator)
+	if fs_err != nil {
+		return Validation_Result{details = fmt.aprintf("can't read '%s': %v", pair.fs, fs_err)}
 	}
 
-	variant_args := [][]string{
-		{"--quiet", "-l", vert, frag},
-		{"--quiet", "-l", "--define-macro", "BINDLESS=1", vert, frag},
+	texture_header, header_err := os.read_entire_file_from_path(pair.texture_header, context.temp_allocator)
+	if header_err != nil {
+		return Validation_Result{details = fmt.aprintf("can't read '%s': %v", pair.texture_header, header_err)}
 	}
-	variant_names := []string{"non-bindless", "bindless"}
+
+	vert := join({tmp, fmt.tprintf("map_%d.vert", index)})
+	frag := join({tmp, fmt.tprintf("map_%d.frag", index)})
+	if werr := os.write_entire_file(vert, inject_texture_header(string(vs_source), string(texture_header))); werr != nil {
+		return Validation_Result{details = fmt.aprintf("can't write '%s': %v", vert, werr)}
+	}
+	if werr := os.write_entire_file(frag, inject_texture_header(string(fs_source), string(texture_header))); werr != nil {
+		return Validation_Result{details = fmt.aprintf("can't write '%s': %v", frag, werr)}
+	}
 
 	details := strings.builder_make(runtime.heap_allocator())
-	result.ok = true
-	for v, i in variant_args {
-		output, failed := run_glslang(glslang, v)
-		if failed {
-			result.ok = false
-			fmt.sbprintf(&details, "failed ({})\n", variant_names[i])
-			if strings.trim_space(output) != "" {
-				for line in strings.split_lines(output) {
-					fmt.sbprintf(&details, "  {}\n", line)
-				}
-			}
+	output, failed := run_glslang(glslang, {"--quiet", "-l", vert, frag})
+	result.ok = !failed
+	if failed && strings.trim_space(output) != "" {
+		for line in strings.split_lines(output) {
+			fmt.sbprintf(&details, "  {}\n", line)
 		}
 	}
 	result.details = strings.to_string(details)
@@ -226,13 +247,14 @@ collect_from_inso :: proc(pairs: ^[dynamic]Shader_Pair, inso_path: string) {
 	section := Section.NONE
 
 	name, vs, fs: string
-	flush := proc(pairs: ^[dynamic]Shader_Pair, mapset_dir, name, vs, fs: string) {
+	flush := proc(pairs: ^[dynamic]Shader_Pair, mapset_dir, name, vs, fs, root: string) {
 		if name == "" || vs == "" || fs == "" do return
 		append(pairs, Shader_Pair{
-			mapset = strings.clone(filepath.base(mapset_dir), context.allocator),
-			name   = strings.clone(name, context.allocator),
-			vs     = strings.clone(vs, context.allocator),
-			fs     = strings.clone(fs, context.allocator),
+			mapset         = strings.clone(filepath.base(mapset_dir), context.allocator),
+			name           = strings.clone(name, context.allocator),
+			vs             = strings.clone(vs, context.allocator),
+			fs             = strings.clone(fs, context.allocator),
+			texture_header = strings.clone(join({root, "shaders", "texture_header.glsl"}), context.allocator),
 		})
 	}
 
@@ -252,14 +274,14 @@ collect_from_inso :: proc(pairs: ^[dynamic]Shader_Pair, inso_path: string) {
 
 		if strings.has_prefix(trimmed, "[[" ) && strings.has_suffix(trimmed, "]]") {
 			if section == .SHADERS {
-				flush(pairs, mapset_dir, name, vs, fs)
+				flush(pairs, mapset_dir, name, vs, fs, root)
 			}
 			name, vs, fs = trimmed[2:len(trimmed)-2], "", ""
 			continue
 		}
 		if strings.has_prefix(trimmed, "[") && strings.has_suffix(trimmed, "]") {
 			if section == .SHADERS {
-				flush(pairs, mapset_dir, name, vs, fs)
+				flush(pairs, mapset_dir, name, vs, fs, root)
 			}
 			section = .SHADERS if trimmed == "[Shaders]" else .NONE
 			name, vs, fs = "", "", ""
@@ -278,7 +300,7 @@ collect_from_inso :: proc(pairs: ^[dynamic]Shader_Pair, inso_path: string) {
 			fs = resolve_shader_path(root, mapset_dir, value, false)
 		}
 	}
-	flush(pairs, mapset_dir, name, vs, fs)
+	flush(pairs, mapset_dir, name, vs, fs, root)
 }
 
 resolve_shader_path :: proc(root, mapset_dir, value: string, is_vertex: bool) -> string {

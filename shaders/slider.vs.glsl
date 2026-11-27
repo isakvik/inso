@@ -1,7 +1,4 @@
 #version 460 core
-#ifdef BINDLESS
-#extension GL_ARB_bindless_texture : require
-#endif
 
 struct Vertex {
     vec3 pos;

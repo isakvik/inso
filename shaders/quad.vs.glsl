@@ -1,7 +1,4 @@
 #version 460
-#ifdef BINDLESS
-#extension GL_ARB_bindless_texture : require
-#endif
 
 /*
 With a shader, you can do anything. So how do you figure out what to do?

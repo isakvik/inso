@@ -195,7 +195,7 @@ FLASHLIGHT_RESIZE_DURATION_S :: 0.8
 FLASHLIGHT_BREAK_SCALE       :: 2.5
 FLASHLIGHT_SLIDER_DIM        :: 0.8
 
-Flashlight_State :: struct {
+flashlight: struct {
     follow_from_px, follow_to_px: vec2,
     follow_start_time_s: f64,
     scale_from, scale_to: f32,
@@ -205,8 +205,6 @@ Flashlight_State :: struct {
     // would have reached, and combo broken inside the practice leniency window is kept here
     practice_carried_combo: int,
 }
-
-flashlight: Flashlight_State
 
 flashlight_reset :: proc() {
     flashlight.practice_carried_combo = practice_combo_before_start() if .PRACTICE in game.mods else 0

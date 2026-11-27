@@ -26,8 +26,8 @@ MAX_TRANSFORMS_PER_FRAME :: 4096
 TRANSFORM_SLOT_CLIPSPACE :: 0
 TRANSFORM_SLOT_SCREENSPACE :: 1
 TRANSFORM_RESERVED_SLOTS :: 2
-MAX_TEXTURE_HANDLES :: 1024
-MAX_TEXTURE_UNITS :: 16
+MAX_TEXTURE_SLOTS :: 8192
+MAX_TEXTURE_UNITS :: 32 // capacity; window.texture_unit_count is what the driver allows, up to this
 
 MAX_DRAW_CALLS_PER_LAYER :: 4096
 
@@ -36,13 +36,16 @@ MAX_POST_PASSES :: 64
 UNIT_CIRCLE_VERTEX_COUNT :: 36
 
 UNMAPPED_UNIT :: 0xFF
+UNKNOWN_TEXTURE_UNIT_BINDING :: max(u32)
 
 Texture_Unit_Map :: struct {
-    global_to_local: [MAX_TEXTURE_HANDLES]u8,
+    global_to_local: [MAX_TEXTURE_SLOTS]u8,
     local_to_global: [MAX_TEXTURE_UNITS]u32,
     unit_count: u8,
-}
 
+    latest_unit_snapshot: Draw_Data_Texture_Units,
+    snapshot_dirty: bool,
+}
 
 Quad :: struct {
     pos_min:   vec2,
@@ -144,9 +147,11 @@ Renderer :: struct {
 
     layer_state: [LAYER_SLOTS]Layer_Render_State,
 
-    // note(isak): non-bindless texture unit tracking
+    // note(isak): texture units are kept across new draws in this map, and appends unit changes after each
+    // draw in the command buffer. draws write data after their command which which points into the map.
     texture_unit_map: Texture_Unit_Map,
-    current_draw_tex_units: ^Draw_Texture_Units,
+    current_draw_tex_units: ^Draw_Data_Texture_Units,
+    draw_texture_ids: [dynamic]u32, // unit map snapshots that draws point into, cleared each batch
 
     trace_frame: bool
 }
@@ -154,15 +159,12 @@ Renderer :: struct {
 @(rodata) null_draw := Command_Draw{}
 
 
-Texture_Handle :: u64
-
 Texture :: struct {
     path: string,
     w, h: i32,
     layer_count: i32, // note(isak): depth of the GL_TEXTURE_2D_ARRAY; 1 for flat textures
     format, internal_format: u32,
     tex_id: u32, // note(isak): gl assigned texture id
-    tex_handle: Texture_Handle, // note(isak): bindless handle
     wrap: Texture_Wrap, // note(isak): preserved across reinit
 }
 
@@ -212,6 +214,9 @@ renderer_init :: proc() {
     
     queue.init(&window.shaders, 128)
     queue.init(&window.pipelines, 128)
+
+    mem.set(&renderer.texture_unit_map.global_to_local, UNMAPPED_UNIT, MAX_TEXTURE_SLOTS)
+    renderer.draw_texture_ids = make([dynamic]u32, 0, 4096)
 
     {
         quad_shader, err := shader_init(quad_vs_path, quad_fs_path, context.temp_allocator)
@@ -266,7 +271,6 @@ renderer_init :: proc() {
 
     window.slider_instance_store = sbo_init(vec2, MAX_SLIDER_INSTANCES)
     window.fullscreen_store = sbo_init(Quad, MAX_POST_PASSES)
-    window.texture_buffer = sbo_init(u64, MAX_TEXTURE_HANDLES)
 
     window.shader_global_buffer = ubo_init(Shader_Globals, 1)
     window.slider_param_store   = tbo_init(Slider_Params_Slot, MAX_SLIDER_DRAWS)
@@ -345,7 +349,6 @@ renderer_cleanup :: proc() {
 
     sbo_cleanup(&window.fullscreen_store)
     sbo_cleanup(&window.circle_geo_buffer)
-    sbo_cleanup(&window.texture_buffer)
     sbo_cleanup(&window.slider_instance_store)
 
     ubo_cleanup(&window.shader_global_buffer)
@@ -366,11 +369,14 @@ r_create_dynamic_store :: proc($T: typeid, count: int, alloc: runtime.Allocator)
 
 
 //////////////////////////////////////////////////////
-// note(isak): texture unit map (non-bindless fallback)
+// note(isak): texture unit map
 
 texture_unit_map_reset :: proc(m: ^Texture_Unit_Map) {
-    mem.set(&m.global_to_local, UNMAPPED_UNIT, MAX_TEXTURE_HANDLES)
+    for global_slot in m.local_to_global[:m.unit_count] {
+        m.global_to_local[global_slot] = UNMAPPED_UNIT
+    }
     m.unit_count = 0
+    m.snapshot_dirty = true
 }
 
 // note(isak): returns the local unit for a global texture slot. assigns a new unit if unmapped.
@@ -378,25 +384,44 @@ texture_unit_map_reset :: proc(m: ^Texture_Unit_Map) {
 texture_unit_map_assign :: proc(m: ^Texture_Unit_Map, global_slot: u32) -> u8 {
     local_slot := m.global_to_local[global_slot]
     if local_slot != UNMAPPED_UNIT do return local_slot
-    if m.unit_count >= MAX_TEXTURE_UNITS do return UNMAPPED_UNIT
+    if m.unit_count >= window.texture_unit_count do return UNMAPPED_UNIT
 
     local_slot = m.unit_count
     m.global_to_local[global_slot] = local_slot
     m.local_to_global[local_slot] = global_slot
     m.unit_count += 1
+    m.snapshot_dirty = true
     return local_slot
 }
 
-// note(isak): snapshots the current unit map into the in-flight draw's texture data
-texture_unit_map_finalize :: proc(renderer: ^Renderer) {
-    tex_unit_data := renderer.current_draw_tex_units
-    if tex_unit_data == nil do return
-    
-    tex_unit_data.count = renderer.texture_unit_map.unit_count
-    for i in 0..<tex_unit_data.count {
-        global_slot := renderer.texture_unit_map.local_to_global[i]
-        tex_unit_data.tex_ids[i] = window.tex_id_lookup[global_slot]
+// note(isak): changed is just a range, but rebinding unchanged units is cheap so it's fine
+texture_units_bind_changed :: proc(bound: ^[MAX_TEXTURE_UNITS]u32, wanted_tex_ids: []u32) {
+    first_changed, last_changed := -1, -1
+    for tex_id, unit in wanted_tex_ids {
+        if bound[unit] == tex_id do continue
+        if first_changed < 0 do first_changed = unit
+        last_changed = unit
     }
+    if first_changed < 0 do return
+
+    changed := wanted_tex_ids[first_changed:last_changed + 1]
+    gl.BindTextures(u32(first_changed), i32(len(changed)), raw_data(changed))
+    copy(bound[first_changed:], changed)
+}
+
+texture_unit_map_finalize :: proc(renderer: ^Renderer) {
+    draw_units := renderer.current_draw_tex_units
+    if draw_units == nil do return
+
+    m := &renderer.texture_unit_map
+    if m.snapshot_dirty {
+        m.latest_unit_snapshot = { first = u32(len(renderer.draw_texture_ids)), count = m.unit_count }
+        for global_slot in m.local_to_global[:m.unit_count] {
+            append(&renderer.draw_texture_ids, window.gl_tex_id_table[global_slot])
+        }
+        m.snapshot_dirty = false
+    }
+    draw_units^ = m.latest_unit_snapshot
 }
 
 
@@ -433,43 +458,21 @@ shader_init :: proc(vs_path, fs_path: string, alloc: runtime.Allocator = context
 
     log.infof("compiling shader: '{}' / '{}'", vs_path, fs_path)
     
-    // note(isak): try bindless compilation first. if the driver reports the extension but
-    // can't actually compile shaders with sampler arrays in buffer blocks (intel), fall back
-    // to the non-bindless path and disable bindless globally for all subsequent shaders
-    tried_bindless_path: bool
-    if window.bindless_supported {
-        vs_source := _shader_inject_define(vs_filedata, vs_filelen, alloc)
-        fs_source := _shader_inject_define(fs_filedata, fs_filelen, alloc)
-
-        temp_shader := sg.make_shader({
-            vertex_func = {source = vs_source},
-            fragment_func = {source = fs_source},
-        })
-
-        if sg.query_shader_state(temp_shader) == .VALID {
-            return { shader = temp_shader, vs_path = vs_path, fs_path = fs_path }, .NONE
-        }
-
-        log.warnf("bindless shader compile failed for '{}' / '{}', falling back to non-bindless", vs_path, fs_path)
-        shader_log_error(temp_shader)
-        sg.destroy_shader(temp_shader)
-        window.bindless_supported = false
-        tried_bindless_path = true
+    texture_header_full_path := strings.concatenate({app.base_dir, "/", texture_header_path}, context.temp_allocator)
+    texture_header, header_err := read_entire_file(texture_header_full_path, context.temp_allocator)
+    if header_err != nil {
+        log.errorf("loading texture header '{}' failed: {}", texture_header_full_path, header_err)
+        return {}, .READ_ERROR
     }
 
-    // note(isak): non-bindless path
     temp_shader := sg.make_shader({
-        vertex_func = {source = vs_filedata},
-        fragment_func = {source = fs_filedata},
+        vertex_func = {source = _shader_inject_texture_header(vs_filedata, vs_filelen, string(texture_header), alloc)},
+        fragment_func = {source = _shader_inject_texture_header(fs_filedata, fs_filelen, string(texture_header), alloc)},
     })
 
     if sg.query_shader_state(temp_shader) == .VALID {
-        _shader_setup_sampler_uniforms(temp_shader)
         return { shader = temp_shader, vs_path = vs_path, fs_path = fs_path }, .NONE
     }
-
-    // note(isak): if the bindless backup still fails, we're failing for an unexpected reason. restore state
-    window.bindless_supported = tried_bindless_path
 
     shader_log_error(temp_shader)
     sg.destroy_shader(temp_shader)
@@ -488,45 +491,29 @@ shader_log_error :: proc(shader: sg.Shader) {
     }
 }
 
-_shader_setup_sampler_uniforms :: proc(shader: sg.Shader) {
-    info := sg.gl_query_shader_info(shader)
-    prog := info.prog
-    if prog == 0 do return
-
-    loc := gl.GetUniformLocation(prog, "textures")
-    if loc < 0 do return
-
-    // note(isak): set textures[i] = i for each unit
-    prev_prog: i32
-    gl.GetIntegerv(gl.CURRENT_PROGRAM, &prev_prog)
-    gl.UseProgram(prog)
-    for i in 0..<i32(MAX_TEXTURE_UNITS) {
-        gl.Uniform1i(loc + i, i)
-    }
-    gl.UseProgram(u32(prev_prog))
-}
-
-
-_shader_inject_define :: proc(source: cstring, source_len: int, alloc: runtime.Allocator) -> cstring {
-    src := (cast([^]u8)source)[:source_len]
-    // find end of the #version line
-    newline_pos := 0
-    for i in 0..<source_len {
-        if src[i] == '\n' {
-            newline_pos = i + 1
-            break
+_shader_find_version_line :: proc(src: string) -> (end_offset, following_line_number: int) {
+    offset, line_number := 0, 1
+    remaining := src
+    for line in strings.split_lines_after_iterator(&remaining) {
+        offset += len(line)
+        line_number += 1
+        if strings.has_prefix(strings.trim_left_space(line), "#version") {
+            return offset, line_number
         }
     }
+    return 0, 1
+}
 
-    BINDLESS_DEFINE :: "#define BINDLESS\n"
-    
-    new_len := source_len + len(BINDLESS_DEFINE)
-    buf := make([]u8, new_len + 1, alloc) // +1 for null terminator
-    copy(buf[:newline_pos], src[:newline_pos])
-    copy(buf[newline_pos:], BINDLESS_DEFINE)
-    copy(buf[newline_pos + len(BINDLESS_DEFINE):], src[newline_pos:])
-    buf[new_len] = 0
-    return cstring(raw_data(buf))
+// note(isak): #line puts the driver's error line numbers back in sync with the file the author wrote
+_shader_inject_texture_header :: proc(source: cstring, source_len: int, texture_header: string, alloc: runtime.Allocator) -> cstring {
+    src := string((cast([^]u8)source)[:source_len])
+    version_line_end, following_line_number := _shader_find_version_line(src)
+
+    header := fmt.tprintf("\n#define MAX_TEXTURE_UNITS {}\n{}\n#line {}\n",
+        window.texture_unit_count, texture_header, following_line_number)
+    return strings.clone_to_cstring(strings.concatenate({
+        src[:version_line_end], header, src[version_line_end:],
+    }, context.temp_allocator), alloc)
 }
 
 shader_reinit :: proc(shader: ^Shader, alloc: runtime.Allocator = context.temp_allocator) -> Shader_Error {
@@ -609,10 +596,9 @@ Command_Bind_SSBO :: struct {
 Command_Draw_Mesh :: struct {
     vertex_count:   i32,
     instance_count: i32,
+    texture_slot:   u32,
 }
 
-// note(isak): a fullscreen shader pass. draws one quad from fullscreen_store sampling src
-// targets, into dst. restores the batch quad buffer + default framebuffer afterward.
 Command_Post_Pass :: struct {
     pipeline:   Pipeline_ID,
     dst:        Framebuffer_ID,
@@ -625,9 +611,9 @@ Command_Scissor_Mode :: struct {
     x, y, w, h: i32
 }
 
-// note(isak): extra data appended after draw in non-bindless mode
-Draw_Texture_Units :: struct {
-    tex_ids: [MAX_TEXTURE_UNITS]u32,
+// note(isak): extra data appended after every draw, a span of renderer.draw_texture_ids
+Draw_Data_Texture_Units :: struct {
+    first: u32,
     count: u8,
 }
 
@@ -684,10 +670,7 @@ r_color_mask :: proc(r, g, b, a: bool) {
 }
 
 r_push_draw :: proc(index_offset: u32, index_count: i32, instance_count: i32 = 1, base_instance: u32 = 0) {
-    if !window.bindless_supported {
-        texture_unit_map_finalize(&window.renderer)
-        texture_unit_map_reset(&window.renderer.texture_unit_map)
-    }
+    texture_unit_map_finalize(&window.renderer)
 
     command_push_draw({
         index_offset = index_offset,
@@ -698,13 +681,12 @@ r_push_draw :: proc(index_offset: u32, index_count: i32, instance_count: i32 = 1
     cmds := &window.renderer.layer_command_queues[int(window.renderer.current_layer)]
     window.renderer.current_draw = cast(^Command_Draw)&cmds.data[cmds.len - size_of(Command_Draw)]
 
-    // note(isak): append texture unit data right after the draw command (no command header)
-    if !window.bindless_supported {
-        tex_units := Draw_Texture_Units{}
-        tex_data := slice.from_ptr((^u8)(&tex_units), size_of(Draw_Texture_Units))
-        queue.push_back_elems(&cmds^, ..tex_data)
-        window.renderer.current_draw_tex_units = cast(^Draw_Texture_Units)&cmds.data[cmds.len - size_of(Draw_Texture_Units)]
-    }
+    // note(isak): append texture unit data right after the draw command (no command header).
+    // see Renderer for an explanation of the texture unit handling
+    tex_units := Draw_Data_Texture_Units{}
+    tex_data := slice.from_ptr((^u8)(&tex_units), size_of(Draw_Data_Texture_Units))
+    queue.push_back_elems(&cmds^, ..tex_data)
+    window.renderer.current_draw_tex_units = cast(^Draw_Data_Texture_Units)&cmds.data[cmds.len - size_of(Draw_Data_Texture_Units)]
 
     window.renderer.new_draw_on_next_push = false
 }
@@ -775,9 +757,9 @@ r_bind_ssbo_raw :: proc(id: u32, size: int, bind_slot: Shader_SSBO_Bind_Slot) {
     _r_push_ssbo(Command_Bind_SSBO{ id, bind_slot, size, 0 })
 }
 
-r_push_draw_mesh :: proc(vertex_count: i32, instance_count: i32 = 1) {
+r_push_draw_mesh :: proc(vertex_count: i32, texture_slot: u32, instance_count: i32 = 1) {
     window.renderer.new_draw_on_next_push = true
-    command_push_draw_mesh({ vertex_count = vertex_count, instance_count = instance_count })
+    command_push_draw_mesh({ vertex_count = vertex_count, instance_count = instance_count, texture_slot = texture_slot })
 }
 
 r_push_draw_slider :: proc(params: Slider_Params, instance_count: i32) {
@@ -789,14 +771,15 @@ r_push_draw_slider :: proc(params: Slider_Params, instance_count: i32) {
     command_push_draw_slider({ instance_count = instance_count, param_index = u32(idx) })
 }
 
-// note(isak): the fullscreen_store quads ([0,1]) bake TRANSFORM_SLOT_CLIPSPACE at creation,
-// so they span the entire target without any transform state here
+// note(isak): a fullscreen shader pass. draws one quad from fullscreen_store sampling src -> dst.
+// restores the batch quad buffer + default framebuffer afterward. the fullscreen_store quads ([0,1]) 
+// bake TRANSFORM_SLOT_CLIPSPACE at creation, so they span the entire target without any transform state
 r_post_pass :: proc(pass: Command_Post_Pass, after: Layer_ID) {
     r_bind_layer_id(after)
     command_push_post_pass(pass)
 }
 
-// note(isak): flatten built-ins + custom layers into the draw sequence the flush walks. built-ins
+// note(isak): flatten built-in + custom layers into the draw sequence the flush walks. built-ins
 // emit in enum order; each custom splices right before or after its anchor. cheap enough to call on
 // every add_layer since declarations run in on_init.
 r_rebuild_layer_flush_order :: proc(customs: []Custom_Layer = nil) {
@@ -987,21 +970,16 @@ batch_begin :: proc(renderer: ^Renderer) {
     renderer.transforms.count = TRANSFORM_RESERVED_SLOTS
     r_push_transform(renderer.current_global_data.transform)
 
-    if !window.bindless_supported {
-        texture_unit_map_reset(&renderer.texture_unit_map)
-        renderer.current_draw_tex_units = nil
-    }
+    texture_unit_map_reset(&renderer.texture_unit_map)
+    clear(&renderer.draw_texture_ids)
+    renderer.current_draw_tex_units = nil
 
     r_push_draw(0,0)
 }
 
 batch_end :: proc(renderer: ^Renderer) {
-    if window.bindless_supported {
-        sbo_bind(&window.texture_buffer, u32(Shader_SSBO_Bind_Slot.TEXTURES))
-    } else {
-        // note(isak): finalize the last in-flight texture bind before processing commands
-        texture_unit_map_finalize(renderer)
-    }
+    // note(isak): finalize the last in-flight texture bind before processing commands
+    texture_unit_map_finalize(renderer)
     ubo_bind(&window.shader_global_buffer, u32(Shader_UBO_Bind_Slot.GLOBALS))
     sbo_bind(&window.slider_instance_store, u32(Shader_SSBO_Bind_Slot.INSTANCE_BUFFER))
     ubo_bind(&window.user_param_buffer, u32(Shader_UBO_Bind_Slot.USER_PARAMS))
@@ -1048,6 +1026,8 @@ batch_process_command_buffer :: proc(renderer: ^Renderer) {
     // note(isak): viewport and the scissor y-flip both track the bound draw target's size, so a
     // target larger than the window (the slider atlas) bakes into the right pixels
     draw_fb_height := i32(window.rect.h)
+
+    bound_texture_units := [MAX_TEXTURE_UNITS]u32{ 0 ..< MAX_TEXTURE_UNITS = UNKNOWN_TEXTURE_UNIT_BINDING }
 
     for order_index in 0 ..< renderer.render_order_count {
         layer := renderer.render_order[order_index]
@@ -1103,12 +1083,9 @@ batch_process_command_buffer :: proc(renderer: ^Renderer) {
                     cmd := _command_consume(&command_queue, Command_Draw)
                     assert(cmd.base_instance == 0, "base_instance is unhandled")
 
-                    if !window.bindless_supported {
-                        tex_units := _command_consume(&command_queue, Draw_Texture_Units)
-                        for i in 0..<tex_units.count {
-                            gl.BindTextureUnit(u32(i), tex_units.tex_ids[i])
-                        }
-                    }
+                    tex_units := _command_consume(&command_queue, Draw_Data_Texture_Units)
+                    tex_ids := renderer.draw_texture_ids[tex_units.first:][:tex_units.count]
+                    texture_units_bind_changed(&bound_texture_units, tex_ids)
 
                     sg.draw(cmd.index_offset, cmd.index_count, cmd.instance_count)
 
@@ -1116,6 +1093,10 @@ batch_process_command_buffer :: proc(renderer: ^Renderer) {
                 }
                 case .DRAW_MESH: {
                     cmd := _command_consume(&command_queue, Command_Draw_Mesh)
+
+                    mesh_tex_ids := [1]u32{ window.gl_tex_id_table[cmd.texture_slot] }
+                    texture_units_bind_changed(&bound_texture_units, mesh_tex_ids[:])
+
                     gl.DrawArrays(gl.TRIANGLES, 0, cmd.vertex_count * cmd.instance_count)
 
                     if (trace) { fmt.println("  draw_mesh", cmd.vertex_count, cmd.instance_count) }
@@ -1198,13 +1179,11 @@ batch_process_command_buffer :: proc(renderer: ^Renderer) {
                         gl.Viewport(0, 0, dst.w if dst.id != 0 else i32(window.rect.w), dst.h if dst.id != 0 else i32(window.rect.h))
 
                         post_params: Post_Pass_Params
-                        if window.bindless_supported {
-                            post_params.src = cmd.src
-                        } else {
-                            for i in 0..<cmd.src_count {
-                                gl.BindTextureUnit(u32(i), window.tex_id_lookup[cmd.src[i]])
-                                post_params.src[i] = u32(i)
-                            }
+                        for i in 0..<cmd.src_count {
+                            src_tex_id := window.gl_tex_id_table[cmd.src[i]]
+                            gl.BindTextureUnit(u32(i), src_tex_id)
+                            bound_texture_units[i] = src_tex_id
+                            post_params.src[i] = u32(i)
                         }
                         gl.NamedBufferSubData(window.post_param_buffer.id, 0, size_of(Post_Pass_Params), &post_params)
                         ubo_bind(&window.post_param_buffer, u32(Shader_UBO_Bind_Slot.POST_PARAMS))
@@ -1256,23 +1235,17 @@ r_draw_quad_with_uv :: proc(geometry: ^Buffer(Quad), pos_min, pos_max, uv_min, u
         )
     }
 
-    resolved_tex_index := tex_index
-
-    // note(isak): non-bindless path that remap global texture slots to a local texture unit.
-    // this must happen AFTER the new_draw_on_next_push check so the texture is assigned
-    // to the correct draw's unit map.
-    if !window.bindless_supported {
-        local := texture_unit_map_assign(&window.renderer.texture_unit_map, tex_index)
-        if local == UNMAPPED_UNIT {
-            // note(isak): hit 16 texture units, start a new draw and retry
-            r_push_draw(
-                index_offset = u32(geometry.count) * 6,
-                index_count = 0
-            )
-            local = texture_unit_map_assign(&window.renderer.texture_unit_map, tex_index)
-            assert(local != UNMAPPED_UNIT)
-        }
-        resolved_tex_index = u32(local)
+    // note(isak): remap the global texture slot to a texture unit. this must happen AFTER the
+    // new_draw_on_next_push check so the texture is assigned to the correct draw's unit map.
+    texture_unit := texture_unit_map_assign(&window.renderer.texture_unit_map, tex_index)
+    if texture_unit == UNMAPPED_UNIT {
+        r_push_draw(
+            index_offset = u32(geometry.count) * 6,
+            index_count = 0
+        )
+        texture_unit_map_reset(&window.renderer.texture_unit_map)
+        texture_unit = texture_unit_map_assign(&window.renderer.texture_unit_map, tex_index)
+        assert(texture_unit != UNMAPPED_UNIT)
     }
 
     #no_bounds_check {
@@ -1286,7 +1259,7 @@ r_draw_quad_with_uv :: proc(geometry: ^Buffer(Quad), pos_min, pos_max, uv_min, u
             uv_max = {uv_max.x, uv_max.y},
             tex_layer = layer,
             color = transmute(u32)color,
-            tex_index = resolved_tex_index,
+            tex_index = u32(texture_unit),
             angle = angle,
             transform_index = window.renderer.current_transform_index,
             body_color = transmute(u32)body_color,

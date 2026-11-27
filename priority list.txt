@@ -1,11 +1,15 @@
 priority list for beta
 
 extra features
-    shader validation
-    shader compiling sandboxing
+    map hardening for the contest (see shader hardening plan.md)
+        path chokepoint + refuse map on shader failure
+        robust gl context + reset poll -> dialog + exit
+        --validate-shaders folded into inso.exe + teardown re-upload
+        import verify-pass (needs map index)
 
     lua: on_timing_point(time_ms, red/green) since we don't handle greenlines any way now
     custom mods (load inso/lua into any map)
+    lua: Animation:frames() is dead, no texture arrays get created (wire up texture_array_from_files or drop it)
 
 known discrepancies
     slider mechanics leniency from lazer

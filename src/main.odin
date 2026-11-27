@@ -29,17 +29,16 @@ Memory_Arena_Type :: enum {
     // note(isak): never cleared. used instead of odin's regular arena to keep track of our allocations
     GLOBAL,
     
-    // note(isak): this is to be used for mapset runtime data, such as timing state, judgements, etc.
+    // note(isak): used for mapset runtime data, such as timing state, judgements, etc.
     // cleared on mapset reload/unload
     MAPSET,
 
-    // note(isak): everything derived from the .osu file (hitobjects, slider paths, timing points).
-    // mods and stacking mutate this in place, so mod toggles/retries re-parse into a fresh arena
-    // while assets in MAPSET stay resident. cleared on map data regen and mapset reload/unload
+    // note(isak): elements derived from the .osu file (hitobjects, slider paths, timing points).
+    // mods and stacking mutate elements here in place.
+    // cleared on quickload (assets in MAPSET stay resident) and mapset reload/unload
     MAP_DATA,
 
-
-    // note(isak): this is to be used for graphical entity data, "unbounded" since it's written to by
+    // note(isak): used for graphical entity data, "unbounded" since it's written to by
     // game logic and scripts. cleared on mapset reload/unload
     DRAWABLES,
     
@@ -202,7 +201,7 @@ main :: proc() {
     discover_maps("songs/")
     discover_skins("skins/")
 
-    // note(isak): the configured skin may live outside skins/ (e.g. an osu! skin folder), so
+    // note(isak): the configured skin may be outside skins/ (e.g. an osu! skin folder), so
     // register it as an external reference to keep it in the dropdown
     if _, found := skin_reference_find(game.user_config.skin_path); !found && os.exists(game.user_config.skin_path) {
         skin_reference_add_external(game.user_config.skin_path)
@@ -314,9 +313,8 @@ main :: proc() {
                     imgui.IO_AddInputCharactersUTF8(imgui.GetIO(), event.text.text)
 
                 case sdl.EventType.WINDOW_RESIZED:
-                    cleanup_textures_for_rendering()
                     window_on_resize(max(event.window.data1, 1), max(event.window.data2, 1))
-                    prepare_textures_for_rendering()
+                    texture_slot_lookup_rebuild()
 
                 case sdl.EventType.WINDOW_PIXEL_SIZE_CHANGED:
                     window.pixel_density = sdl.GetWindowPixelDensity(window.handle)
@@ -343,8 +341,8 @@ main :: proc() {
                 }
             }
 
-            // note(isak): the frame-start snapshot lets the hittesting event walk re-integrate cursor
-            // to the position each press actually happened at
+            // note(isak): this frame-start position cache lets the hittesting event walk re-integrate cursor
+            // to the position where each press actually happened
             game.input.frame_start_mouse_screen = mouse.pos
             game.input.frame_events = input_thread_drain()
             input_thread_apply_events(game.input.frame_events)

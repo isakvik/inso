@@ -1,7 +1,4 @@
 #version 460
-#ifdef BINDLESS
-#extension GL_ARB_bindless_texture : require
-#endif
 
 struct GlyphQuad {
     vec2 pos_min;
@@ -47,11 +44,7 @@ void main() {
 
     uv = v.uv;
     color = unpackUnorm4x8(q.color);
-#ifdef BINDLESS
-    texIndex = 2; // global slot for font atlas
-#else
-    texIndex = 0; // local unit; font atlas bound to unit 0 for text draws
-#endif
+    texIndex = 0; // font atlas is bound to unit 0 for text draws
 
     gl_Position = vec4(transforms[q.transformIndex] * vec3(v.pos, 1.0), 1.0);
 }

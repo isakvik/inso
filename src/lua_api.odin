@@ -1710,7 +1710,7 @@ luaapi_element_instance_funcs := []Lua_Function {
     "attaches an animation list to the element." },
   { "set_mesh", luaapi_element_set_mesh,
     "self element:set_mesh( string buffer_name, int vertex_count = 0 )",
-    "marks the element as mesh-drawn, sourcing geometry from the named SSBO instead of the quad batch." },
+    "marks the element as mesh-drawn, sourcing geometry from the named SSBO instead of the quad batch. the element's texture is sampled as textures[0]." },
   { "use_combo_color", luaapi_element_use_combo_color,
     "self element:use_combo_color( bool enabled )",
     "when enabled, the element tints with the hitobject's combo color." },
@@ -1994,13 +1994,6 @@ _lua_check_time_domain :: proc(L: ^lua.State, arg: i32) -> Animation_Time_Domain
     return domain
 }
 
-_lua_animation_append :: proc(list: ^Animation_List, anim: Animation) {
-    anim := anim
-    q.append(&game.beatmap.animations, anim)
-    list.num_animations += 1
-    list.extent = max(list.extent, (cast(^Base_Animation)&anim).end_time)
-}
-
 // note(isak): appends from separate lists interleave in the shared animation queue, so a list that
 // no longer ends at the tail has to be copied there before it can grow. this leaves holes, but is
 // the best we can do while entries stay contiguous
@@ -2055,7 +2048,7 @@ luaapi_animation_move :: proc "c" (L: ^lua.State) -> i32 {
     from_x, from_y := lua_number(4), lua_number(5)
     to_x, to_y     := lua_number(6), lua_number(7)
     tween          := Tween(lua.L_optinteger(L, 8, 0))
-    _lua_animation_append(list, Animation_Translate{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Translate{
         tween      = tween,
         start_time = f64(start),
         end_time   = f64(end),
@@ -2073,7 +2066,7 @@ luaapi_animation_move_x :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := f32(lua_number(4)), f32(lua_number(5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Translate_X{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Translate_X{
         tween      = tween,
         start_time = f64(start),
         end_time   = f64(end),
@@ -2091,7 +2084,7 @@ luaapi_animation_move_y :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := f32(lua_number(4)), f32(lua_number(5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Translate_Y{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Translate_Y{
         tween      = tween,
         start_time = f64(start),
         end_time   = f64(end),
@@ -2110,7 +2103,7 @@ luaapi_animation_scale :: proc "c" (L: ^lua.State) -> i32 {
     from       := vec2{f32(lua_number(4)), f32(lua_number(5))}
     to         := vec2{f32(lua_number(6)), f32(lua_number(7))}
     tween      := Tween(lua.L_optinteger(L, 8, 0))
-    _lua_animation_append(list, Animation_Scale{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Scale{
         tween       = tween,
         start_time  = f64(start),
         end_time    = f64(end),
@@ -2128,7 +2121,7 @@ luaapi_animation_scale_x :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := f32(lua_number(4)), f32(lua_number(5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Scale_X{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Scale_X{
         tween         = tween,
         start_time    = f64(start),
         end_time      = f64(end),
@@ -2146,7 +2139,7 @@ luaapi_animation_scale_y :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := f32(lua_number(4)), f32(lua_number(5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Scale_Y{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Scale_Y{
         tween         = tween,
         start_time    = f64(start),
         end_time      = f64(end),
@@ -2164,7 +2157,7 @@ luaapi_animation_rotate :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := f32(lua_number(4)), f32(lua_number(5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Rotate{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Rotate{
         tween       = tween,
         start_time  = f64(start),
         end_time    = f64(end),
@@ -2182,7 +2175,7 @@ luaapi_animation_color :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := color_from_pixel(u32(lua_int(4))), color_from_pixel(u32(lua_int(5)))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Color{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Color{
         tween       = tween,
         start_time  = f64(start),
         end_time    = f64(end),
@@ -2200,7 +2193,7 @@ luaapi_animation_alpha :: proc "c" (L: ^lua.State) -> i32 {
     start, end := lua_number(2), lua_number(3)
     from, to   := f32(lua_number(4)), f32(lua_number(5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
-    _lua_animation_append(list, Animation_Alpha{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Alpha{
         tween       = tween,
         start_time  = f64(start),
         end_time    = f64(end),
@@ -2227,7 +2220,7 @@ luaapi_animation_texture :: proc "c" (L: ^lua.State) -> i32 {
         tex_id = builtin_texture(.WHITE)
     }
 
-    _lua_animation_append(list, Animation_Texture{
+    animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Texture{
         start_time = f64(start),
         end_time   = f64(end),
         texture_id = tex_id,
@@ -2264,7 +2257,7 @@ luaapi_animation_frames :: proc "c" (L: ^lua.State) -> i32 {
     for frame := 0; frame < n; frame += 1 {
         frame_start := start + span * (f64(frame)   / f64(n))
         frame_end   := start + span * (f64(frame+1) / f64(n))
-        _lua_animation_append(list, Animation_Texture{
+        animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Texture{
             start_time = frame_start,
             end_time   = frame_end,
             texture_id = tex_id,
@@ -2769,16 +2762,14 @@ luaapi_beatmap_add_post_pass :: proc "c" (L: ^lua.State) -> i32 {
     }
     lua.pop(L, 1)
 
-    // note(isak): tex_index carries src[0] for bindless sampling; non-bindless binds srcs to
-    // texture units 0.. and samples those, so the quad just points at unit 0.
-    quad_tex_index: u32 = pass.src[0] if window.bindless_supported else 0
+    // note(isak): post passes bind their srcs to texture units 0.., so the quad points at unit 0
     window.fullscreen_store.data[pass.quad_index] = Quad{
         pos_min   = {0, 0},
         pos_max   = {1, 1},
         uv_min    = {0, 0},
         uv_max    = {1, 1},
         color     = transmute(u32)color_white,
-        tex_index = quad_tex_index,
+        tex_index = 0,
         transform_index = TRANSFORM_SLOT_CLIPSPACE,
     }
 
@@ -2976,8 +2967,6 @@ luaapi_playfield_scale :: proc "c" (L: ^lua.State) -> i32 {
 
 //////////////////////////////////////////////////////
 // note(isak): shader object API
-
-// todo(isak): this is mostly untested code.
 
 luaapi_shader_static_funcs := []Lua_Function {
   { "set_param", luaapi_shader_set_param,

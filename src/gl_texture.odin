@@ -48,17 +48,10 @@ texture_create :: proc(wrap: Texture_Wrap = .CLAMP, filter: Texture_Filter = .LI
     return texture
 }
 
-_texture_init :: proc(x, y: i32, layers: i32 = 1, internal_format: u32 = gl.RGBA8, wrap: Texture_Wrap = .CLAMP) -> (u32, Texture_Handle) {
+_texture_init :: proc(x, y: i32, layers: i32 = 1, internal_format: u32 = gl.RGBA8, wrap: Texture_Wrap = .CLAMP) -> u32 {
     texture := texture_create(wrap)
     gl.TextureStorage3D(texture, 1, internal_format, x, y, layers)
-
-    tex_handle: Texture_Handle
-    if window.bindless_supported {
-        // note(isak): this makes texture state (not data) immutable
-        tex_handle = gl.GetTextureHandleARB(texture)
-    }
-
-    return texture, tex_handle
+    return texture
 }
 
 _texture_init_with_data :: proc(
@@ -68,28 +61,20 @@ _texture_init_with_data :: proc(
     internal_format: u32 = gl.RGBA8,
     format: u32 = gl.RGBA,
     wrap: Texture_Wrap = .CLAMP
-) -> (u32, Texture_Handle) {
-    texture, tex_handle := _texture_init(x, y, 1, internal_format, wrap)
+) -> u32 {
+    texture := _texture_init(x, y, 1, internal_format, wrap)
     gl.TextureSubImage3D(texture, 0, 0, 0, layer, x, y, 1, format, gl.UNSIGNED_BYTE, pixels)
-    return texture, tex_handle
+    return texture
 }
 
+// note(isak): storage is immutable, so a new size means a new gl texture (and a new tex_id)
 _texture_reinit :: proc(texture: ^Texture, x, y: i32, pixels: rawptr) {
-    if window.bindless_supported {
-        gl.MakeTextureHandleNonResidentARB(texture.tex_handle)
-    }
-
     texture_free({texture.tex_id})
-    texture.tex_id, texture.tex_handle =
-        _texture_init(x, y, 1, texture.internal_format, texture.wrap)
+    texture.tex_id = _texture_init(x, y, 1, texture.internal_format, texture.wrap)
 
     texture.w = x
     texture.h = y
     texture.layer_count = 1
-
-    if window.bindless_supported {
-        gl.MakeTextureHandleResidentARB(texture.tex_handle)
-    }
 }
 
 texture_free :: proc(textures: []u32) {
@@ -97,10 +82,8 @@ texture_free :: proc(textures: []u32) {
 }
 
 texture_cleanup :: proc(texture: ^Texture) {
-    assert(!window.textures_resident, "texture_cleanup: free a texture set inside a cleanup/prepare_textures_for_rendering bracket")
     texture_free({texture.tex_id})
     texture.tex_id = 0
-    texture.tex_handle = 0
 }
 
 
@@ -118,7 +101,7 @@ texture_from_size :: proc(
         internal_format = internal_format,
         wrap = wrap,
     }
-    result.tex_id, result.tex_handle = _texture_init(x, y, 1, internal_format, wrap)
+    result.tex_id = _texture_init(x, y, 1, internal_format, wrap)
     return result
 }
 
@@ -136,7 +119,7 @@ texture_from_data :: proc(width, height: i32,
         internal_format = internal_format,
         wrap = wrap,
     }
-    result.tex_id, result.tex_handle = _texture_init_with_data(width, height, data, 0, internal_format, format, wrap)
+    result.tex_id = _texture_init_with_data(width, height, data, 0, internal_format, format, wrap)
     return result
 }
 
@@ -154,7 +137,7 @@ texture_from_file :: proc(path: string, wrap: Texture_Wrap = .CLAMP) -> (Texture
     channels: i32
     pixels := stbi.load_from_memory(raw_data(data[:]), i32(len(data)), &result.w, &result.h, &channels, 4)
     defer stbi.image_free(pixels)
-    result.tex_id, result.tex_handle = _texture_init_with_data(result.w, result.h, pixels, 0, gl.RGBA8, gl.RGBA, wrap)
+    result.tex_id = _texture_init_with_data(result.w, result.h, pixels, 0, gl.RGBA8, gl.RGBA, wrap)
     return result, err
 }
 
@@ -185,9 +168,6 @@ texture_array_from_files :: proc(paths: []string, wrap: Texture_Wrap = .CLAMP) -
             result.h = h
             result.tex_id = texture_create(wrap)
             gl.TextureStorage3D(result.tex_id, 1, result.internal_format, w, h, result.layer_count)
-            if window.bindless_supported {
-                result.tex_handle = gl.GetTextureHandleARB(result.tex_id)
-            }
         } else {
             assert(w == result.w && h == result.h, "texture_array_from_files: all frames must be the same size")
         }

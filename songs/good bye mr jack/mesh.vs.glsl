@@ -1,7 +1,4 @@
 #version 460
-#ifdef BINDLESS
-#extension GL_ARB_bindless_texture : require
-#endif
 
 // note: matches the tightly-packed Odin Mesh_Vertex (pos/norm/uv, 32 bytes). declaring vec3
 // members here would pad to std430 16-byte alignment and desync from the cpu layout, so we

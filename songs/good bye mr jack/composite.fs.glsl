@@ -1,13 +1,4 @@
 #version 460
-#ifdef BINDLESS
-#extension GL_ARB_bindless_texture : require
-
-layout(binding = 4, std430) readonly buffer textureHandles {
-    sampler2DArray textures[];
-};
-#else
-uniform sampler2DArray textures[16];
-#endif
 
 // note: multi-input passes read their src texture slots here instead of the quad's texIndex.
 // srcSlots.x = first src ("scene"), srcSlots.y = second ("bloom_b").

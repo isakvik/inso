@@ -1,0 +1,653 @@
+package inso
+
+import "core:log"
+import "core:slice"
+import imgui "dep:imgui"
+import sdl "vendor:sdl3"
+
+
+Mouse_Button :: enum {
+    LEFT,
+    RIGHT,
+    MIDDLE,
+}
+
+Mouse_Buttons :: bit_set[Mouse_Button]
+
+// note(isak): pressed/released are this frame's edges, so a tap that starts and ends inside one frame
+// still reads as pressed and released even though is_down is false on both sides of it
+Button_State :: struct {
+    is_down, pressed, released: bool,
+}
+
+Keyboard_State :: #sparse [sdl.Scancode]bool
+
+Cursor_Ownership :: enum {
+    FOLLOW_OS,
+    CAPTURED,
+}
+
+Input_Event_Kind :: enum u8 {
+    CURSOR_MOVED,
+    BUTTON,
+    KEY,
+    SCROLL,
+}
+
+Input_Event :: struct {
+    tsc:      i64,
+    cursor:   vec2, // note(isak): window px, as of this event
+    kind:     Input_Event_Kind,
+    down:     bool,
+    button:   Mouse_Button,
+    scancode: sdl.Scancode,
+    scroll:   f32,
+}
+
+Input_Intent :: struct {
+    capture_cursor: bool,
+    confine_cursor: bool,
+    show_os_cursor: bool,
+    block_hotkeys:  bool,
+}
+
+Capture_Blocker :: enum {
+    NONE,
+    NOT_REQUESTED,
+    RAW_INPUT_DISABLED,
+    UNFOCUSED,
+    ABSOLUTE_DEVICE,
+    CURSOR_LEFT_WINDOW,
+    CURSOR_OUTSIDE_WINDOW,
+    CAPTURE_FAILED,
+}
+
+// note(isak): displayed with imgui, commented out
+capture_blocker_names := [Capture_Blocker]string {
+    .NONE                  = "captured",
+    .NOT_REQUESTED         = "following os (not requested)",
+    .RAW_INPUT_DISABLED    = "following os (--disable-raw-input)",
+    .UNFOCUSED             = "following os (window unfocused)",
+    .ABSOLUTE_DEVICE       = "following os (tablet or other absolute device in use)",
+    .CURSOR_LEFT_WINDOW    = "following os (cursor left the window, waiting for it to come back)",
+    .CURSOR_OUTSIDE_WINDOW = "following os (cursor outside window)",
+    .CAPTURE_FAILED        = "following os (raw input unavailable, see log)",
+}
+
+input: struct {
+    events:          [dynamic]Input_Event,
+    cursor:          vec2,
+    buttons:         Mouse_Buttons,
+    buttons_prev:    Mouse_Buttons,
+    buttons_pressed: Mouse_Buttons,
+    buttons_released: Mouse_Buttons,
+    keys:            Keyboard_State,
+    keys_prev:       Keyboard_State,
+    keys_pressed:    Keyboard_State,
+    keys_released:   Keyboard_State,
+    scroll:          f32,
+    ownership:       Cursor_Ownership,
+    capture_blocker: Capture_Blocker,
+}
+
+
+key_is_down :: proc "c" (code: sdl.Scancode) -> bool {
+    return input.keys[code]
+}
+
+key_is_pressed :: proc "c" (code: sdl.Scancode) -> bool {
+    return input.keys_pressed[code]
+}
+
+key_is_released :: proc "c" (code: sdl.Scancode) -> bool {
+    return input.keys_released[code]
+}
+
+key_state :: proc "c" (code: sdl.Scancode) -> Button_State {
+    return { is_down = input.keys[code], pressed = input.keys_pressed[code], released = input.keys_released[code] }
+}
+
+mouse_button_state :: proc "c" (button: Mouse_Button) -> Button_State {
+    return {
+        is_down  = button in input.buttons,
+        pressed  = button in input.buttons_pressed,
+        released = button in input.buttons_released,
+    }
+}
+
+button_is_down :: proc "c" (button: Button_State) -> bool {
+    return button.is_down
+}
+
+button_is_pressed :: proc "c" (button: Button_State) -> bool {
+    return button.pressed
+}
+
+button_is_released :: proc "c" (button: Button_State) -> bool {
+    return button.released
+}
+
+input_press_position :: proc(button: Mouse_Button) -> (position: vec2, pressed: bool) {
+    #reverse for event in input.events {
+        if event.kind == .BUTTON && event.button == button && event.down {
+            return event.cursor, true
+        }
+    }
+    return {}, false
+}
+
+input_swallow_key :: proc(code: sdl.Scancode) {
+    input.keys_prev[code] = input.keys[code]
+    input.keys_pressed[code] = false
+}
+
+
+Input_Sample_Kind :: enum u8 {
+    RELATIVE_MOTION,
+    ABSOLUTE_POSITION,
+    BUTTON,
+    KEY,
+    SCROLL,
+    RELEASE_ALL,
+}
+
+Input_Sample :: struct {
+    tsc:      i64,
+    kind:     Input_Sample_Kind,
+    value:    vec2,
+    button:   Mouse_Button,
+    scancode: sdl.Scancode,
+    down:     bool,
+}
+
+input_platform: struct {
+    samples:                [dynamic]Input_Sample,
+    raw_input_thread_started: bool,
+    hotkeys_blocked:        bool,
+    confine_wanted:         bool,
+    mouse_grabbed:          bool,
+    awaiting_reentry:       bool,
+    absolute_device_active: bool,
+    frame_absolute_activity_tsc: i64,
+    frame_relative_activity_tsc: i64,
+    frame_pen_events:       int,
+    os_cursor_placed:       bool,
+    os_cursor_placed_at:    vec2,
+    global_cursor_known:    bool,
+    swallow_return:         bool,
+    clock_anchor_ns:        i64,
+    clock_anchor_tsc:       i64,
+}
+
+input_init :: proc() {
+    sdl.SetHint(sdl.HINT_MOUSE_EMULATE_WARP_WITH_RELATIVE, "0")
+    sdl.SetHint(sdl.HINT_MOUSE_RELATIVE_MODE_CENTER, "0")
+    sdl.SetHint(sdl.HINT_PEN_MOUSE_EVENTS, "0")
+
+    reserve(&input.events, 1024)
+    reserve(&input_platform.samples, 1024)
+
+    _ = sdl.GetMouseState(&input.cursor.x, &input.cursor.y)
+    input_platform.global_cursor_known = sdl.GetCurrentVideoDriver() != "wayland"
+
+    if !app.disable_raw_input {
+        input_platform.raw_input_thread_started = raw_input_thread_start()
+    }
+}
+
+input_raw_thread_is_active :: proc() -> bool {
+    return input_platform.raw_input_thread_started && raw_input_thread_registered()
+}
+
+input_mouse_from_raw_thread :: proc() -> bool {
+    return input.ownership == .CAPTURED && input_raw_thread_is_active()
+}
+
+input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
+    input.buttons_prev = input.buttons
+    input.buttons_pressed = {}
+    input.buttons_released = {}
+    input.keys_prev = input.keys
+    input.keys_pressed = {}
+    input.keys_released = {}
+    input.scroll = 0
+    clear(&input.events)
+    clear(&input_platform.samples)
+    input_sample_clock_anchor()
+    input_platform.confine_wanted = intent.confine_cursor
+    input_platform.frame_absolute_activity_tsc = 0
+    input_platform.frame_relative_activity_tsc = 0
+    input_platform.frame_pen_events = 0
+
+    keep_running = true
+    event: sdl.Event
+    for sdl.PollEvent(&event) {
+        if !input_collect_sdl_event(&event) do keep_running = false
+    }
+
+    input_collect_raw_thread_events()
+    input_update_absolute_device_active()
+
+    // note(isak): the os cursor is the truth while following it. events describe where it went during the
+    // frame, the poll makes sure the frame ends where it actually is, whatever device moved it. pen events
+    // are the exception, see input_place_os_cursor_on_pen
+    if input.ownership == .FOLLOW_OS && input_platform.global_cursor_known && input_platform.frame_pen_events == 0 {
+        append(&input_platform.samples, Input_Sample{
+            tsc = i64(current_time_tsc()), kind = .ABSOLUTE_POSITION, value = input_global_cursor_in_window(),
+        })
+    }
+
+    slice.stable_sort_by(input_platform.samples[:], proc(a, b: Input_Sample) -> bool { return a.tsc < b.tsc })
+    input_resolve_samples()
+
+    if input_platform.swallow_return {
+        input_swallow_key(.RETURN)
+        input_platform.swallow_return = false
+    }
+    if window.mouse_needs_restore {
+        if input.ownership == .FOLLOW_OS && !input_platform.global_cursor_known {
+            _ = sdl.GetMouseState(&input.cursor.x, &input.cursor.y)
+        }
+        window.mouse_needs_restore = false
+    }
+
+    input_apply_ownership(intent.capture_cursor)
+    input_place_os_cursor_on_pen()
+    input_apply_mouse_grab(intent.confine_cursor || input_mouse_from_raw_thread())
+    input_apply_os_cursor(intent.show_os_cursor)
+    input_apply_hotkey_blocking(intent.block_hotkeys)
+
+    input_feed_imgui_mouse()
+    return
+}
+
+input_sample_clock_anchor :: proc() {
+    before := i64(sdl.GetTicksNS())
+    input_platform.clock_anchor_tsc = i64(current_time_tsc())
+    after := i64(sdl.GetTicksNS())
+    input_platform.clock_anchor_ns = (before + after) / 2
+}
+
+// note(isak): on windows the raw thread is the source for keys, buttons and absolute positions in every
+// state, and for relative motion while captured. it's the only source that sees input tablet drivers tag
+// as pen/touch, which sdl discards
+input_collect_raw_thread_events :: proc() {
+    samples := &input_platform.samples
+    mouse_from_raw := input_mouse_from_raw_thread()
+    window_origin := input_window_origin()
+
+    for raw in raw_input_thread_drain() {
+        switch raw.kind {
+        case .KEY:
+            append(samples, Input_Sample{ tsc = raw.tsc, kind = .KEY, scancode = raw.scancode, down = raw.down })
+        case .MOUSE_MOTION:
+            input_note_device_activity(raw.tsc, absolute = false)
+            if !mouse_from_raw do continue
+            append(samples, Input_Sample{ tsc = raw.tsc, kind = .RELATIVE_MOTION, value = vec2{ f32(raw.value.x), f32(raw.value.y) } })
+        case .MOUSE_POSITION:
+            input_note_device_activity(raw.tsc, absolute = true)
+            append(samples, Input_Sample{ tsc = raw.tsc, kind = .ABSOLUTE_POSITION, value = vec2{ f32(raw.value.x), f32(raw.value.y) } - window_origin })
+        case .POINTER_ACTIVITY:
+            input_note_device_activity(raw.tsc, absolute = true)
+        case .MOUSE_BUTTON:
+            append(samples, Input_Sample{ tsc = raw.tsc, kind = .BUTTON, button = raw.button, down = raw.down })
+        }
+    }
+}
+
+// note(isak): imgui replays the resolved stream, so it sees every click where it happened, from every
+// device, including ones sdl never reports
+input_feed_imgui_mouse :: proc() {
+    io := imgui.GetIO()
+    for event in input.events {
+        #partial switch event.kind {
+        case .CURSOR_MOVED:
+            imgui.IO_AddMousePosEvent(io, event.cursor.x, event.cursor.y)
+        case .BUTTON:
+            imgui.IO_AddMousePosEvent(io, event.cursor.x, event.cursor.y)
+            imgui.IO_AddMouseButtonEvent(io, imgui_mouse_button(event.button), event.down)
+        }
+    }
+    imgui.IO_AddMousePosEvent(io, input.cursor.x, input.cursor.y)
+}
+
+input_note_device_activity :: proc(tsc: i64, absolute: bool) {
+    if absolute {
+        input_platform.frame_absolute_activity_tsc = max(input_platform.frame_absolute_activity_tsc, tsc)
+    } else {
+        input_platform.frame_relative_activity_tsc = max(input_platform.frame_relative_activity_tsc, tsc)
+    }
+}
+
+input_update_absolute_device_active :: proc() {
+    absolute_tsc := input_platform.frame_absolute_activity_tsc
+    relative_tsc := input_platform.frame_relative_activity_tsc
+    if absolute_tsc == 0 && relative_tsc == 0 do return
+    input_platform.absolute_device_active = absolute_tsc > relative_tsc
+}
+
+sdl_timestamp_to_tsc :: proc(timestamp_ns: u64) -> i64 {
+    if timestamp_ns == 0 do return input_platform.clock_anchor_tsc
+    elapsed_ns := i64(timestamp_ns) - input_platform.clock_anchor_ns
+    return input_platform.clock_anchor_tsc + elapsed_ns * i64(_rdtsc_frequency) / 1_000_000_000
+}
+
+input_collect_sdl_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
+    io := imgui.GetIO()
+    tsc := sdl_timestamp_to_tsc(event.common.timestamp)
+    samples := &input_platform.samples
+
+    #partial switch event.type {
+    case .MOUSE_MOTION:
+        touch := event.motion.which == sdl.TOUCH_MOUSEID
+        if touch {
+            input_note_device_activity(tsc, absolute = true)
+        } else if !input_raw_thread_is_active() {
+            // note(isak): without our raw thread, sdl's mouse motion is the only hint a relative device
+            // moved. an absolute pointer device (OTD uinput on linux) can't be told apart from a mouse here
+            input_note_device_activity(tsc, absolute = false)
+        }
+
+        switch {
+        case input.ownership == .FOLLOW_OS || touch:
+            append(samples, Input_Sample{ tsc = tsc, kind = .ABSOLUTE_POSITION, value = { event.motion.x, event.motion.y } })
+        case !input_platform.raw_input_thread_started:
+            append(samples, Input_Sample{ tsc = tsc, kind = .RELATIVE_MOTION, value = { event.motion.xrel, event.motion.yrel } })
+        }
+
+    case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+        button, known := sdl_mouse_button(event.button.button)
+        if !known do break
+        if event.button.which == sdl.TOUCH_MOUSEID || !input_raw_thread_is_active() {
+            append(samples, Input_Sample{ tsc = tsc, kind = .BUTTON, button = button, down = event.button.down })
+        }
+
+    case .MOUSE_WHEEL:
+        append(samples, Input_Sample{ tsc = tsc, kind = .SCROLL, value = { event.wheel.x, event.wheel.y } })
+        imgui.IO_AddMouseWheelEvent(io, event.wheel.x, event.wheel.y)
+
+    case .PEN_MOTION:
+        input_platform.frame_pen_events += 1
+        input_note_device_activity(tsc, absolute = true)
+        append(samples, Input_Sample{ tsc = tsc, kind = .ABSOLUTE_POSITION, value = { event.pmotion.x, event.pmotion.y } })
+
+    case .PEN_DOWN, .PEN_UP:
+        input_platform.frame_pen_events += 1
+        input_note_device_activity(tsc, absolute = true)
+        append(samples, Input_Sample{ tsc = tsc, kind = .ABSOLUTE_POSITION, value = { event.ptouch.x, event.ptouch.y } })
+        append(samples, Input_Sample{ tsc = tsc, kind = .BUTTON, button = .LEFT, down = event.ptouch.down })
+
+    case .PEN_BUTTON_DOWN, .PEN_BUTTON_UP:
+        button: Mouse_Button
+        switch event.pbutton.button {
+        case 1:  button = .RIGHT
+        case 2:  button = .MIDDLE
+        case:    return true
+        }
+        append(samples, Input_Sample{ tsc = tsc, kind = .BUTTON, button = button, down = event.pbutton.down })
+
+    case .KEY_DOWN, .KEY_UP:
+        imgui.IO_AddKeyEvent(io, sdl_scancode_to_imgui(event.key.scancode), event.key.down)
+        if event.key.down && event.key.scancode == .RETURN && (event.key.mod & sdl.KMOD_ALT) != {} {
+            window_cycle_mode(window.mode)
+            input_platform.swallow_return = true
+        }
+        if !input_raw_thread_is_active() && !event.key.repeat {
+            append(samples, Input_Sample{ tsc = tsc, kind = .KEY, scancode = event.key.scancode, down = event.key.down })
+        }
+
+    case .TEXT_INPUT:
+        imgui.IO_AddInputCharactersUTF8(io, event.text.text)
+
+    case .WINDOW_RESIZED:
+        window_on_resize(max(event.window.data1, 1), max(event.window.data2, 1))
+        texture_slot_lookup_rebuild()
+        if input.ownership == .CAPTURED do input.cursor = input_clamp_to_window(input.cursor)
+
+    case .WINDOW_PIXEL_SIZE_CHANGED:
+        window.pixel_density = sdl.GetWindowPixelDensity(window.handle)
+
+    case .WINDOW_FOCUS_GAINED:
+        window.focused = true
+        imgui.IO_AddFocusEvent(io, true)
+
+    case .WINDOW_FOCUS_LOST:
+        window.focused = false
+        append(samples, Input_Sample{ tsc = tsc, kind = .RELEASE_ALL })
+        imgui.IO_AddFocusEvent(io, false)
+
+    case .WINDOW_MOUSE_ENTER:
+        window.mouse_inside = true
+    case .WINDOW_MOUSE_LEAVE:
+        window.mouse_inside = false
+
+    case .WINDOW_MINIMIZED:
+        window.minimized = true
+    case .WINDOW_RESTORED:
+        window.minimized = false
+
+    case .QUIT:
+        return false
+    }
+    return true
+}
+
+input_resolve_samples :: proc() {
+    for sample in input_platform.samples {
+        switch sample.kind {
+        case .RELATIVE_MOTION:
+            input.cursor += sample.value * game.user_config.cursor_sensitivity
+            if input_platform.confine_wanted do input.cursor = input_clamp_to_window(input.cursor)
+            input_emit_cursor_moved(sample.tsc)
+
+        case .ABSOLUTE_POSITION:
+            position := input_clamp_to_window(sample.value) if input_platform.confine_wanted else sample.value
+            if position == input.cursor do continue
+            input.cursor = position
+            input_emit_cursor_moved(sample.tsc)
+
+        case .BUTTON:
+            if (sample.button in input.buttons) == sample.down do continue
+            if sample.down {
+                input.buttons += {sample.button}
+                input.buttons_pressed += {sample.button}
+            } else {
+                input.buttons -= {sample.button}
+                input.buttons_released += {sample.button}
+            }
+            append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .BUTTON, button = sample.button, down = sample.down })
+
+        case .KEY:
+            if input.keys[sample.scancode] == sample.down do continue
+            input.keys[sample.scancode] = sample.down
+            if sample.down do input.keys_pressed[sample.scancode] = true
+            else do input.keys_released[sample.scancode] = true
+            append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .KEY, scancode = sample.scancode, down = sample.down })
+
+        case .SCROLL:
+            input.scroll += sample.value.y
+            append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .SCROLL, scroll = sample.value.y })
+
+        case .RELEASE_ALL:
+            for button in input.buttons {
+                append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .BUTTON, button = button })
+            }
+            input.buttons_released += input.buttons
+            input.buttons = {}
+            for down, code in input.keys {
+                if !down do continue
+                append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .KEY, scancode = code })
+                input.keys[code] = false
+                input.keys_released[code] = true
+            }
+        }
+    }
+}
+
+input_emit_cursor_moved :: proc(tsc: i64) {
+    if n := len(input.events); n > 0 && input.events[n - 1].kind == .CURSOR_MOVED {
+        input.events[n - 1].tsc = tsc
+        input.events[n - 1].cursor = input.cursor
+        return
+    }
+    append(&input.events, Input_Event{ tsc = tsc, cursor = input.cursor, kind = .CURSOR_MOVED })
+}
+
+input_clamp_to_window :: proc(position: vec2) -> vec2 {
+    return {
+        clamp(position.x, 0, max(window.rect.w - 1, 0)),
+        clamp(position.y, 0, max(window.rect.h - 1, 0)),
+    }
+}
+
+input_window_origin :: proc() -> vec2 {
+    window_x, window_y: i32
+    sdl.GetWindowPosition(window.handle, &window_x, &window_y)
+    return { f32(window_x), f32(window_y) }
+}
+
+input_global_cursor_in_window :: proc() -> vec2 {
+    global: vec2
+    _ = sdl.GetGlobalMouseState(&global.x, &global.y)
+    return global - input_window_origin()
+}
+
+input_point_inside_window :: proc(point: vec2) -> bool {
+    return point.x >= 0 && point.y >= 0 && point.x < window.rect.w && point.y < window.rect.h
+}
+
+input_os_cursor_inside_window :: proc() -> bool {
+    if input_platform.global_cursor_known do return input_point_inside_window(input_global_cursor_in_window())
+    return window.mouse_inside
+}
+
+input_capture_blocker :: proc(capture_wanted: bool) -> Capture_Blocker{
+    if input_platform.awaiting_reentry && !input_os_cursor_inside_window() {
+        input_platform.awaiting_reentry = false
+    }
+
+    switch {
+    case !capture_wanted:                   return .NOT_REQUESTED
+    case app.disable_raw_input:             return .RAW_INPUT_DISABLED
+    case !window.focused:                   return .UNFOCUSED
+    case input_platform.raw_input_thread_started && !raw_input_thread_registered(): return .CAPTURE_FAILED
+    case input_platform.absolute_device_active: return .ABSOLUTE_DEVICE
+    case input_platform.awaiting_reentry:   return .CURSOR_LEFT_WINDOW
+    case !input_os_cursor_inside_window():  return .CURSOR_OUTSIDE_WINDOW
+    }
+    return .NONE
+}
+
+// note(isak): unconfined capture hands the cursor to the os where it crosses the window edge, and only takes it
+// back once the os cursor has been outside, so the boundary pixel can't flip ownership every frame
+input_apply_ownership :: proc(capture_wanted: bool) {
+    if input.ownership == .CAPTURED && !input_platform.confine_wanted && !input_platform.absolute_device_active &&
+       !input_point_inside_window(input.cursor) {
+        input.cursor = input_clamp_to_window(input.cursor)
+        input_platform.awaiting_reentry = true
+    }
+    blocker := input_capture_blocker(capture_wanted)
+
+    switch input.ownership {
+    case .FOLLOW_OS:
+        if blocker != .NONE do break
+        if input_capture_begin() {
+            input.ownership = .CAPTURED
+        } else {
+            blocker = .CAPTURE_FAILED
+            if input.capture_blocker != .CAPTURE_FAILED && !input_platform.raw_input_thread_started {
+                log.errorf("sdl refused relative mouse mode: %s", sdl.GetError())
+            }
+        }
+    case .CAPTURED:
+        if blocker == .NONE do break
+        input_capture_end(place_os_cursor = blocker != .ABSOLUTE_DEVICE)
+        input.ownership = .FOLLOW_OS
+    }
+
+    if blocker != input.capture_blocker {
+        input.capture_blocker = blocker
+    }
+}
+
+// note(isak): sdl answers a pen's WM_POINTER messages itself, which stops windows from promoting them to mouse
+// input. over our window the os cursor then stays where the pen came in, with whatever shape it had there.
+// placing it on the pen keeps it where the pen is (lazer does the same)
+input_place_os_cursor_on_pen :: proc() {
+    when ODIN_OS == .Windows {
+        if input_platform.frame_pen_events == 0 || input.ownership != .FOLLOW_OS do return
+        sdl.WarpMouseInWindow(window.handle, input.cursor.x, input.cursor.y)
+    }
+}
+
+// note(isak): windows can't use sdl's relative mode: every toggle tears down and rebuilds sdl's raw thread
+// synchronously on the main thread
+input_capture_begin :: proc() -> bool {
+    if input_platform.raw_input_thread_started do return raw_input_thread_registered()
+    return sdl.SetWindowRelativeMouseMode(window.handle, true)
+}
+
+input_capture_end :: proc(place_os_cursor: bool) {
+    if !input_platform.raw_input_thread_started {
+        _ = sdl.SetWindowRelativeMouseMode(window.handle, false)
+    }
+    if place_os_cursor {
+        sdl.WarpMouseInWindow(window.handle, input.cursor.x, input.cursor.y)
+    }
+}
+
+input_apply_mouse_grab :: proc(grabbed: bool) {
+    if input_platform.mouse_grabbed == grabbed do return
+    if sdl.SetWindowMouseGrab(window.handle, grabbed) {
+        input_platform.mouse_grabbed = grabbed
+    }
+}
+
+// note(isak): warps don't generate raw input, so placing the visible cursor never feeds back into the deltas
+input_apply_os_cursor :: proc(show: bool) {
+    visible := show && (input.ownership == .FOLLOW_OS || input_platform.raw_input_thread_started)
+    input_apply_os_cursor_visibility(visible)
+
+    if !visible || input.ownership != .CAPTURED {
+        input_platform.os_cursor_placed = false
+        return
+    }
+    if !input_platform.os_cursor_placed || input_platform.os_cursor_placed_at != input.cursor {
+        sdl.WarpMouseInWindow(window.handle, input.cursor.x, input.cursor.y)
+        input_platform.os_cursor_placed = true
+        input_platform.os_cursor_placed_at = input.cursor
+    }
+}
+
+input_apply_os_cursor_visibility :: proc(visible: bool) {
+    if visible && window.cursor_hidden {
+        if sdl.ShowCursor() do window.cursor_hidden = false
+    } else if !visible && !window.cursor_hidden {
+        if sdl.HideCursor() do window.cursor_hidden = true
+    }
+}
+
+input_apply_hotkey_blocking :: proc(blocked: bool) {
+    if !input_platform.raw_input_thread_started || input_platform.hotkeys_blocked == blocked do return
+    if raw_input_thread_set_hotkeys_blocked(blocked) {
+        input_platform.hotkeys_blocked = blocked
+    }
+}
+
+sdl_mouse_button :: proc(button: u8) -> (Mouse_Button, bool) {
+    switch button {
+    case sdl.BUTTON_LEFT:   return .LEFT, true
+    case sdl.BUTTON_RIGHT:  return .RIGHT, true
+    case sdl.BUTTON_MIDDLE: return .MIDDLE, true
+    }
+    return {}, false
+}
+
+imgui_mouse_button :: proc(button: Mouse_Button) -> i32 {
+    switch button {
+    case .LEFT:   return 0
+    case .RIGHT:  return 1
+    case .MIDDLE: return 2
+    }
+    return 0
+}

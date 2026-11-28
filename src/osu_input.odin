@@ -5,93 +5,55 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 
-// note(isak): walks this frame's raw input events in arrival order and judges every controller
-// press at its own timestamp.
+game_input_intent :: proc() -> Input_Intent {
+    return {
+        // todo(isak): disable raw input in the editor once menu mode is a thing, like stable
+        capture_cursor = game.user_config.raw_input_enabled && game.input.rebinding_key == .NONE,
+        confine_cursor = game.mode == .PLAY,
+        show_os_cursor = game.mode == .EDITOR,
+        block_hotkeys  = game.mode == .PLAY,
+    }
+}
+
+// note(isak): judges every controller down-edge of this frame at its own timestamp, with the cursor where it was
 process_hittesting_event_walk :: proc(visible_hobjs: []Hitobject, map_time_now: f64) {
-    tsc_to_ms := 1000.0 / f64(input_tsc_frequency())
+    tsc_to_ms := 1000.0 / f64(_rdtsc_frequency)
+    k1_code, k2_code := game.input.keys[.K1], game.input.keys[.K2]
+    mouse_keys := game.input.mouse_keys_enabled
 
-    // note(isak): an absolute device carries no deltas to re-integrate, so its presses judge against
-    // the frame's cursor position like the fallback path does
-    raw_cursor := is_raw_input_enabled() && !mouse.absolute_positioning
-    cursor_screen := game.input.frame_start_mouse_screen
-    
-    // note(isak): raw keyboard reports autorepeat makes and INPUTSINK delivers input while unfocused,
-    // so game.input.raw_held tracks physical state through everything while presses only fire on real
-    // down-edges in a focused window
-    held := &game.input.raw_held
+    k1_held, k2_held := input.keys_prev[k1_code], input.keys_prev[k2_code]
+    m1_held, m2_held := .LEFT in input.buttons_prev, .RIGHT in input.buttons_prev
 
-    for &event in game.input.frame_events {
-        // note(isak): while paused the music clock is frozen, so real-time offsets from it are
-        // meaningless - everything judges at the frozen now, same as the fallback path
+    for event in input.events {
+        pressed: bool
+        #partial switch event.kind {
+        case .BUTTON:
+            if event.button == .LEFT {
+                pressed = event.down && mouse_keys && !k1_held
+                m1_held = event.down
+            } else if event.button == .RIGHT {
+                pressed = event.down && mouse_keys && !k2_held
+                m2_held = event.down
+            }
+        case .KEY:
+            if event.scancode == k1_code {
+                pressed = event.down && !(mouse_keys && m1_held)
+                k1_held = event.down
+            } else if event.scancode == k2_code {
+                pressed = event.down && !(mouse_keys && m2_held)
+                k2_held = event.down
+            }
+        }
+        if !pressed do continue
+
+        // note(isak): the music clock is frozen while paused, so a real-time age has nothing to offset from
         press_time := map_time_now
         if !game.paused {
             age_ms := f64(game.frame_clock_tsc - event.tsc) * tsc_to_ms
             press_time = map_time_now - age_ms * f64(game.time_rate)
         }
-
-        switch event.kind {
-        case .MOUSE:
-            if app.mouse_rebind_target != nil {
-                continue // the click belongs to the rebind, not gameplay
-            }
-            if app.mouse_input_source == .RAW_DOUBLE && event.device != mouse.device_handle {
-                continue // only the primary mouse aims and presses
-            }
-
-            if raw_cursor {
-                cursor_screen = raw_cursor_integrate_delta(cursor_screen, &event)
-            }
-
-            m1_press, m2_press: bool
-            if event.button_flags & INPUT_M1_DOWN != 0 && !held.m1 {
-                held.m1 = true
-                m1_press = game.input.mouse_keys_enabled && !held.k1
-            }
-            if event.button_flags & INPUT_M1_UP != 0 do held.m1 = false
-            if event.button_flags & INPUT_M2_DOWN != 0 && !held.m2 {
-                held.m2 = true
-                m2_press = game.input.mouse_keys_enabled && !held.k2
-            }
-            if event.button_flags & INPUT_M2_UP != 0 do held.m2 = false
-
-            if (m1_press || m2_press) && window.focused {
-                cursor := screenspace_to_playfield_osupx(cursor_screen) if raw_cursor else game.input.mouse_pos
-                if m1_press do check_controller_press(visible_hobjs, press_time, cursor)
-                if m2_press do check_controller_press(visible_hobjs, press_time, cursor)
-            }
-
-        case .KEY:
-            key_press: bool
-            if event.scancode == game.input.keys[.K1] {
-                if !event.key_is_down {
-                    held.k1 = false
-                } else if !held.k1 {
-                    held.k1 = true
-                    key_press = !(game.input.mouse_keys_enabled && held.m1)
-                }
-            } else if event.scancode == game.input.keys[.K2] {
-                if !event.key_is_down {
-                    held.k2 = false
-                } else if !held.k2 {
-                    held.k2 = true
-                    key_press = !(game.input.mouse_keys_enabled && held.m2)
-                }
-            }
-
-            if key_press && window.focused {
-                cursor := screenspace_to_playfield_osupx(cursor_screen) if raw_cursor else game.input.mouse_pos
-                check_controller_press(visible_hobjs, press_time, cursor)
-            }
-        }
+        check_controller_press(visible_hobjs, press_time, screenspace_to_playfield_osupx(event.cursor))
     }
-}
-
-valid_controller_press :: proc() -> bool {
-    return game.input.available_presses > 0
-}
-
-consume_controller_press :: proc() {
-    game.input.available_presses -= 1
 }
 
 // returns whether key_num (1 or 2) was freshly pressed this frame, applying mouse_keys exclusion
@@ -128,34 +90,6 @@ pressed_controller_key :: proc() -> int {
 }
 
 //////////////////////////////////////////////////////
-// NOTE(yokes): in-game button input api
-
-button_is_down :: proc "c" (button: Button_State) -> bool {
-    return button.is_down
-}
-
-button_is_pressed :: proc "c" (button: Button_State) -> bool {
-    return button.is_down && !button.was_down
-}
-
-button_is_released :: proc "c" (button: Button_State) -> bool {
-    return !button.is_down && button.was_down
-}
-
-key_is_down :: proc "c" (code: sdl.Scancode) -> bool {
-    return keyboard.buttons[code]
-}
-
-key_is_pressed :: proc "c" (code: sdl.Scancode) -> bool {
-    return keyboard.buttons[code] && !keyboard.buttons_prev_frame[code]
-}
-
-key_is_released :: proc "c" (code: sdl.Scancode) -> bool {
-    return !keyboard.buttons[code] && keyboard.buttons_prev_frame[code]
-}
-
-
-//////////////////////////////////////////////////////
 // note(isak): per-mode input handlers
 
 rebindable_input_key_code :: proc(key: Rebindable_Input_Key) -> cstring {
@@ -185,39 +119,18 @@ handle_play_input_events :: proc() {
         sound_set_speed(&game.beatmap.music, game.time_rate)
     }
     
-    game.input.k1.is_down = keyboard.buttons[game.input.keys[.K1]]
-    game.input.k1.was_down = keyboard.buttons_prev_frame[game.input.keys[.K1]]
-    game.input.k2.is_down = keyboard.buttons[game.input.keys[.K2]]
-    game.input.k2.was_down = keyboard.buttons_prev_frame[game.input.keys[.K2]]
-    if game.input.mouse_keys_enabled {
-        game.input.m1 = mouse.buttons[.LEFT]
-        game.input.m2 = mouse.buttons[.RIGHT]
-    }
+    game.input.k1 = key_state(game.input.keys[.K1])
+    game.input.k2 = key_state(game.input.keys[.K2])
+    game.input.m1 = mouse_button_state(.LEFT) if game.input.mouse_keys_enabled else {}
+    game.input.m2 = mouse_button_state(.RIGHT) if game.input.mouse_keys_enabled else {}
     
     old_mouse_pos := game.input.mouse_pos
-    game.input.mouse_pos = screenspace_to_playfield_osupx(vec2{mouse.pos.x, mouse.pos.y})
+    game.input.mouse_pos = screenspace_to_playfield_osupx(input.cursor)
     
     if lua_cares_about_event(.ON_CURSOR_MOVED) && game.input.mouse_pos != old_mouse_pos {
         lua_beatmap_on_cursor_moved(game.input.mouse_pos)
     }
 
-    if app.mouse_input_source == .RAW_DOUBLE {
-        game.input.mouse_secondary_pos = screenspace_to_playfield_osupx(vec2{mouse_secondary.pos.x, mouse_secondary.pos.y})
-        game.input.ms1 = mouse_secondary.buttons[.LEFT]
-        game.input.ms2 = mouse_secondary.buttons[.RIGHT]
-    }
-    
-    game.input.available_presses = 0
-    if game.input.mouse_keys_enabled {
-        if button_is_pressed(game.input.k1) && !button_is_down(game.input.m1) do game.input.available_presses += 1
-        if button_is_pressed(game.input.k2) && !button_is_down(game.input.m2) do game.input.available_presses += 1
-        if button_is_pressed(game.input.m1) && !button_is_down(game.input.k1) do game.input.available_presses += 1
-        if button_is_pressed(game.input.m2) && !button_is_down(game.input.k2) do game.input.available_presses += 1
-    } else {
-        if button_is_pressed(game.input.k1) do game.input.available_presses += 1
-        if button_is_pressed(game.input.k2) do game.input.available_presses += 1
-    }
-    
     if lua_cares_about_event(.ON_KEY_DOWN) {
         for code in sdl.Scancode {
             if key_is_pressed(code) do lua_beatmap_on_key_pressed(code)
@@ -308,7 +221,7 @@ handle_editor_input_events :: proc() {
     }
 
     if !app.ui_wants_mouse {
-        steps := -int(math.round(mouse.scroll_delta)) // scroll up (>0) seeks backward
+        steps := -int(math.round(input.scroll)) // scroll up (>0) seeks backward
         if !key_is_down(.LCTRL) {
             if key_is_pressed(.LEFT)  do steps -= 1
             if key_is_pressed(.RIGHT) do steps += 1
@@ -317,7 +230,7 @@ handle_editor_input_events :: proc() {
         if steps != 0 do editor_scrub_steps(&game.beatmap, steps)
     }
     
-    game.input.mouse_pos = screenspace_to_playfield_osupx(vec2{mouse.pos.x, mouse.pos.y})
+    game.input.mouse_pos = screenspace_to_playfield_osupx(input.cursor)
 }
 
 handle_menu_input_events :: proc() {
@@ -326,6 +239,20 @@ handle_menu_input_events :: proc() {
             skin_path := strings.clone(game.active_skin.path, context.temp_allocator)
             skin_rebind(skin_path)
         }
+    }
+}
+
+handle_key_rebinding :: proc() {
+    if game.input.rebinding_key == .NONE do return
+
+    for event in input.events {
+        if event.kind != .KEY || !event.down do continue
+
+        game.input.keys[game.input.rebinding_key] = event.scancode
+        game.user_config.keys[game.input.rebinding_key] = event.scancode
+        input_swallow_key(event.scancode)
+        game.input.rebinding_key = .NONE
+        return
     }
 }
 

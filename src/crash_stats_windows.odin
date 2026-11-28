@@ -122,8 +122,8 @@ crash_stats_write :: proc(frame_count: u64, dt_ms: f64) {
         copy_fixed(s.map_file[:],   game.beatmap.map_reference.osu_filename)
     }
 
-    s.mouse_x = mouse.pos.x
-    s.mouse_y = mouse.pos.y
+    s.mouse_x = input.cursor.x
+    s.mouse_y = input.cursor.y
 
     vis := game.beatmap.visible_hitobject_state
     s.hitobject_count    = i32(len(game.beatmap.hitobjects))

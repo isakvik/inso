@@ -49,7 +49,7 @@ ui_component_visible :: proc(c: UI_Component) -> bool {
     case .ACCURACY_COUNTER: return game.mode == .PLAY && game.user_config.accuracy_display_size > 0
     case .RESULTS_SCREEN:   return game.beatmap.score.completed
     case .REBIND_PROMPT:
-        return game.input.rebinding_key != .NONE || app.mouse_rebind_target != nil
+        return game.input.rebinding_key != .NONE
     case .TOURNAMENT_WAITING_SCREEN: return game.tournament_waiting_to_start
     case .TOURNAMENT_COUNTDOWN:
         return game.tournament_client && !game.tournament_waiting_to_start &&
@@ -211,7 +211,8 @@ ui_update_timeline :: proc(ui: ^UI_Timeline, time_value: ^f64) -> (result: bool)
     ui.clicked = false
     ui.released = false
     
-    if !app.ui_wants_mouse && button_is_pressed(mouse.buttons[.LEFT]) && point_in_rect(mouse.last_click_position[.LEFT], timeline_hitbox) {
+    press_position, pressed := input_press_position(.LEFT)
+    if !app.ui_wants_mouse && pressed && point_in_rect(press_position, timeline_hitbox) {
         ui.clicked = true
         ui.dragging = true
         ui.pause_on_release = game.paused
@@ -220,13 +221,13 @@ ui_update_timeline :: proc(ui: ^UI_Timeline, time_value: ^f64) -> (result: bool)
     change_state_on_release := false
     if ui.dragging {
         game.paused = true
-        time_value^ = f64(clamp((mouse.pos.x + timeline_hitbox.x) / timeline_hitbox.w, 0, 1))
+        time_value^ = f64(clamp((input.cursor.x + timeline_hitbox.x) / timeline_hitbox.w, 0, 1))
 
         result = true
         
         game.beatmap.visible_hitobject_state = {}
 
-        if !button_is_down(mouse.buttons[.LEFT]) {
+        if .LEFT not_in input.buttons {
             game.paused = ui.pause_on_release
             ui.released = true
             ui.dragging = false
@@ -238,7 +239,7 @@ ui_update_timeline :: proc(ui: ^UI_Timeline, time_value: ^f64) -> (result: bool)
     ui.hover_state_change_timer = min(ui.hover_state_change_timer, ui.animation_time_s)
 
     was_hovered := ui.hovered
-    ui.hovered = point_in_rect(mouse.pos, timeline_hitbox)
+    ui.hovered = point_in_rect(input.cursor, timeline_hitbox)
     if (!ui.dragging && ui.hovered != was_hovered) || (!ui.hovered && change_state_on_release) {
         ui.done_on_stage_change = ui.hover_state_change_timer / ui.animation_time_s
         ui.hover_state_change_timer = 0
@@ -356,14 +357,14 @@ edit_mode_label_draw :: proc() {
 INPUT_DISPLAY_PRESS_SCALE :: 0.8
 INPUT_DISPLAY_ANIM_S      :: 0.15
 
-input_display_transitions: [6]Transition
+input_display_transitions: [4]Transition
 
 input_display_draw_screenspace :: proc() {
     if !ui_component_visible(.INPUT_DISPLAY) do return
     r_push_transform(window.screenspace_transform)
 
     render_input_key :: proc(key: Button_State, tr: ^Transition, rect: Rect, lit_color: Color) {
-        transition_update(tr, key.is_down, INPUT_DISPLAY_ANIM_S)
+        transition_update(tr, key.is_down || key.pressed, INPUT_DISPLAY_ANIM_S)
         scale := transition_mix(tr^, 1, INPUT_DISPLAY_PRESS_SCALE)
 
         // note(isak): (rect.x, rect.y) anchors the bottom-right corner, so shrinking about the
@@ -374,27 +375,20 @@ input_display_draw_screenspace :: proc() {
             rect.w * scale,
             rect.h * scale,
         }
-        display_color := key.is_down ? lit_color : color_white
+        display_color := key.is_down || key.pressed ? lit_color : color_white
         r_draw_layout_rect(&window.renderer.quad_geometry, scaled, .BOTTOM_RIGHT, display_color, builtin_texture(.WHITE))
     }
 
     tr := &input_display_transitions
     key := to_ui_scale(30)
     y_step := to_ui_scale(4) + key
-    half := to_ui_scale(15)
     cy := window.rect.h / 2
 
     render_input_key(game.input.k1, &tr[0], { window.rect.w, cy - y_step,   key, key }, color_dim_yellow)
     render_input_key(game.input.k2, &tr[1], { window.rect.w, cy,          key, key }, color_dim_yellow)
 
-    lit_color := app.mouse_input_source == .RAW_DOUBLE ? color_sky_blue :  color_magenta
-    render_input_key(game.input.m1, &tr[2], { window.rect.w, cy + y_step,   key, key }, lit_color)
-    render_input_key(game.input.m2, &tr[3], { window.rect.w, cy + 2*y_step, key, key }, lit_color)
-
-    if app.mouse_input_source == .RAW_DOUBLE {
-        render_input_key(game.input.ms1, &tr[4], { window.rect.w, cy + y_step,   key, half }, color_dim_orange)
-        render_input_key(game.input.ms2, &tr[5], { window.rect.w, cy + 2*y_step, key, half }, color_dim_orange)
-    }
+    render_input_key(game.input.m1, &tr[2], { window.rect.w, cy + y_step,   key, key }, color_magenta)
+    render_input_key(game.input.m2, &tr[3], { window.rect.w, cy + 2*y_step, key, key }, color_magenta)
 }
 
 
@@ -607,23 +601,6 @@ rebind_screen_draw :: proc() {
             align_h = .Center,
             align_v = .Middle)
         
-    }
-    
-    if rebind_target, rebinding := app.mouse_rebind_target.?; rebinding {
-        r_check_and_bind_layer(.PLATFORM)
-        r_push_transform(fullscreen_transform)
-        r_draw_quad(&window.renderer.quad_geometry,
-            vec2{0,0}, vec2{1,1},
-            vec2{0,0}, vec2{1,1},
-            with_alpha(color_black, 0.5))
-
-        prompt := rebind_target == .PRIMARY ? "Waiting for primary mouse input..." : "Waiting for secondary mouse input..."
-        push_text(&window.renderer, prompt,
-            pos = {window.rect.w / 2, window.rect.h / 2},
-            size = to_ui_scale(16),
-            color = {255, 255, 255, 150},
-            align_h = .Center,
-            align_v = .Middle)
     }
 }
 

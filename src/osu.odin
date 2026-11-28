@@ -48,26 +48,12 @@ game: struct {
     input: struct {
         k1, k2, m1, m2: Button_State,
         keys: [Rebindable_Input_Key]sdl.Scancode,
-
         rebinding_key: Rebindable_Input_Key,
-        captured_scancode: sdl.Scancode,
 
         mouse_keys_enabled: bool,
         mouse_pos: vec2,
 
-        mouse_secondary_pos: vec2,
-        ms1, ms2: Button_State,
-
-        available_presses: int,
         last_hit_at, last_valid_press_at: f64,
-
-        // note(isak): per-event judgement state (see osu_input)
-        
-        frame_events: []Input_Event,
-        frame_start_mouse_screen: vec2,
-        // note(isak): tracks physical controller state across frames so keyboard autorepeat
-        // makes and stale releases can't fabricate presses
-        raw_held: struct { k1, k2, m1, m2: bool },
     },
 
     // note(isak): map game logic fields
@@ -430,7 +416,6 @@ Score_State :: struct {
 Inso_Map :: struct {
     lua_entry_point: string,
     bg_pipeline_name: string,
-    double_mouse: bool,
     use_backbuffer: bool,
     fixed_update_rate_hz: f64, // note(isak): on_fixed_update / scheduled-event tick rate
 
@@ -529,7 +514,6 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
     game.frame_clock_tsc = frame_tsc
 
     window_set_resizable(game.mode != .PLAY)
-    windows_key_set_disabled(game.mode == .PLAY && window.focused)
     platform_set_scheduling_priority(game.mode == .PLAY)
     
     if game.mode != .PLAY {
@@ -550,6 +534,8 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
 
     tournament_socket_poll()
     tournament_update()
+
+    handle_key_rebinding()
 
     #partial switch game.mode {
         case .PLAY:
@@ -630,12 +616,8 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
         r_bind_layer_and_push_current_state_id(cursor_layer, transform = window.screenspace_transform)
     
         cursor_expand_update()
-        cursor_trail_draw(&cursor_trails[0], mouse.pos)
-        cursor_draw(mouse.pos, skin_texture(.CURSOR))
-        if app.mouse_input_source == .RAW_DOUBLE {
-            cursor_trail_draw(&cursor_trails[1], mouse_secondary.pos)
-            cursor_draw(mouse_secondary.pos, skin_texture(.CURSOR))
-        }
+        cursor_trail_draw(&cursor_trail, input.cursor)
+        cursor_draw(input.cursor, skin_texture(.CURSOR))
     }
     
     tournament_waiting_screen_draw()
@@ -785,7 +767,7 @@ CURSOR_EXPAND_ANIM_S :: 0.1
 cursor_expand: Transition
 
 cursor_expand_update :: proc() {
-    pressed := button_is_down(mouse.buttons[.LEFT]) || button_is_down(mouse.buttons[.RIGHT])
+    pressed := .LEFT in input.buttons || .RIGHT in input.buttons
     if game.mode == .PLAY {
         pressed = pressed || controller_key_down(1) || controller_key_down(2)
     }
@@ -812,7 +794,7 @@ Cursor_Trail :: struct {
     head, count: int,
 }
 
-cursor_trails: [2]Cursor_Trail
+cursor_trail: Cursor_Trail
 
 cursor_trail_newest :: proc(trail: ^Cursor_Trail) -> ^Cursor_Trail_Part {
     return &trail.parts[(trail.head + trail.count - 1) %% CURSOR_TRAIL_MAX_PARTS]

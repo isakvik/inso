@@ -180,17 +180,9 @@ main :: proc() {
     defer imgui_cleanup()
     
     text_init()
-    keyboard_init()
-    mouse_init()
-    
-    config_apply()
+    input_init()
 
-    if !input_validate_mouse_hwid(.PRIMARY, game.user_config.primary_mouse_hwid) {
-        game.user_config.primary_mouse_hwid = {}
-    }
-    if !input_validate_mouse_hwid(.SECONDARY, game.user_config.secondary_mouse_hwid) {
-        game.user_config.secondary_mouse_hwid = {}
-    }
+    config_apply()
 
     shaders_watch, skins_watch: Directory_Watch
     directory_watch_init(&shaders_watch, "shaders/")
@@ -222,8 +214,7 @@ main :: proc() {
     frame_count: u64
 
     running := true
-    event: sdl.Event
-    
+
     for running {
         profiler_begin_frame()
         defer profiler_end_frame()
@@ -231,143 +222,8 @@ main :: proc() {
         {
             profiler_block_begin(.MESSAGE_HANDLING); defer profiler_block_end()
 
-            // message handling, time handling
-            for &mouse in mice {
-                mouse.scroll_delta = 0
-                for &button in mouse.buttons {
-                    button.was_down = button.is_down
-                }
-            }
-            
-            // note(isak): raw mouse/keyboard arrives timestamped from the input thread (see
-            // platform_input_thread_windows.odin) and is applied in the drain below. sdl events
-            // remain the source for ui, text input and window state
-
-            for sdl.PollEvent(&event) {
-                #partial switch event.type {
-                case sdl.EventType.MOUSE_BUTTON_DOWN:
-                    io := imgui.GetIO()
-                    switch event.button.button {
-                        case sdl.BUTTON_LEFT:
-                            if mouse_accepts_sdl_buttons() {
-                                mouse.buttons[.LEFT].is_down = true
-                            }
-                            mouse.last_click_position[.LEFT] = {event.button.x, event.button.y}
-                            imgui.IO_AddMouseButtonEvent(io, 0, true)
-                        case sdl.BUTTON_MIDDLE:
-                            if mouse_accepts_sdl_buttons() {
-                                mouse.buttons[.MIDDLE].is_down = true
-                            }
-                            mouse.last_click_position[.MIDDLE] = {event.button.x, event.button.y}
-                            imgui.IO_AddMouseButtonEvent(io, 2, true)
-                        case sdl.BUTTON_RIGHT:
-                            if mouse_accepts_sdl_buttons() {
-                                mouse.buttons[.RIGHT].is_down = true
-                            }
-                            mouse.last_click_position[.RIGHT] = {event.button.x, event.button.y}
-                            imgui.IO_AddMouseButtonEvent(io, 1, true)
-                    }
-
-                case sdl.EventType.MOUSE_BUTTON_UP:
-                    io := imgui.GetIO()
-                    switch event.button.button {
-                        case sdl.BUTTON_LEFT:
-                            if mouse_accepts_sdl_buttons() {
-                                mouse.buttons[.LEFT].is_down = false
-                            }
-                            imgui.IO_AddMouseButtonEvent(io, 0, false)
-                        case sdl.BUTTON_MIDDLE:
-                            if mouse_accepts_sdl_buttons() {
-                                mouse.buttons[.MIDDLE].is_down = false
-                            }
-                            imgui.IO_AddMouseButtonEvent(io, 2, false)
-                        case sdl.BUTTON_RIGHT:
-                            if mouse_accepts_sdl_buttons() {
-                                mouse.buttons[.RIGHT].is_down = false
-                            }
-                            imgui.IO_AddMouseButtonEvent(io, 1, false)
-                    }
-
-                case sdl.EventType.MOUSE_WHEEL:
-                    mouse.scroll_delta += event.wheel.y
-                    imgui.IO_AddMouseWheelEvent(imgui.GetIO(), event.wheel.x, event.wheel.y)
-
-                case sdl.EventType.KEY_DOWN:
-                    imgui.IO_AddKeyEvent(imgui.GetIO(), sdl_scancode_to_imgui(event.key.scancode), true)
-                    if event.key.scancode == .RETURN && (event.key.mod & sdl.KMOD_ALT) != {} {
-                        window_cycle_mode(window.mode)
-                        game.input.captured_scancode = .RETURN
-                    }
-                    
-                    if game.input.rebinding_key != .NONE {
-                        defer game.input.rebinding_key = .NONE
-
-                        game.input.keys[game.input.rebinding_key] = event.key.scancode
-                        game.user_config.keys[game.input.rebinding_key] = event.key.scancode
-                        game.input.captured_scancode = event.key.scancode
-                    }
-                    
-                case sdl.EventType.KEY_UP:
-                    imgui.IO_AddKeyEvent(imgui.GetIO(), sdl_scancode_to_imgui(event.key.scancode), false)
-                case sdl.EventType.TEXT_INPUT:
-                    imgui.IO_AddInputCharactersUTF8(imgui.GetIO(), event.text.text)
-
-                case sdl.EventType.WINDOW_RESIZED:
-                    window_on_resize(max(event.window.data1, 1), max(event.window.data2, 1))
-                    texture_slot_lookup_rebuild()
-
-                case sdl.EventType.WINDOW_PIXEL_SIZE_CHANGED:
-                    window.pixel_density = sdl.GetWindowPixelDensity(window.handle)
-
-                case sdl.EventType.WINDOW_FOCUS_GAINED:
-                    window.focused = true
-                    imgui.IO_AddFocusEvent(imgui.GetIO(), true)
-                case sdl.EventType.WINDOW_FOCUS_LOST:
-                    window.focused = false
-                    imgui.IO_AddFocusEvent(imgui.GetIO(), false)
-
-                case sdl.EventType.WINDOW_MOUSE_ENTER:
-                    window.mouse_inside = true
-                case sdl.EventType.WINDOW_MOUSE_LEAVE:
-                    window.mouse_inside = false
-
-                case sdl.EventType.WINDOW_MINIMIZED:
-                    window.minimized = true
-                case sdl.EventType.WINDOW_RESTORED:
-                    window.minimized = false
-
-                case sdl.EventType.QUIT:
-                    running = false
-                }
-            }
-
-            // note(isak): this frame-start position cache lets the hittesting event walk re-integrate cursor
-            // to the position where each press actually happened
-            game.input.frame_start_mouse_screen = mouse.pos
-            game.input.frame_events = input_thread_drain()
-            input_thread_apply_events(game.input.frame_events)
-
-            keyboard_next_frame()
-
-            // note(isak): disable keybind from rebind
-            if game.input.captured_scancode != .UNKNOWN {
-                keyboard.buttons_prev_frame[game.input.captured_scancode] = true
-                game.input.captured_scancode = .UNKNOWN
-            }
-
-            mouse_sync_cursor_with_os()
-
-            imgui.IO_AddMousePosEvent(imgui.GetIO(), mouse.pos.x, mouse.pos.y)
+            if !input_pump(game_input_intent()) do running = false
             app.ui_wants_mouse = imgui.GetIO().WantCaptureMouse
-            
-            if game.mode == .EDITOR {
-                _ = sdl.ShowCursor()
-                window.cursor_hidden = false
-            } else {
-                if !window.cursor_hidden {
-                    window.cursor_hidden = sdl.HideCursor()
-                }
-            }
         }
 
         {
@@ -489,7 +345,7 @@ begin_frame :: proc(renderer: ^Renderer) {
         playfield_transform = game.playfield_transform,
         time = f32(beatmap_music_time_ms(&game.beatmap)),
         circle_size_osupx = game.beatmap.circle_radius_osupx,
-        cursor_pos = mouse.pos,
+        cursor_pos = input.cursor,
         resolution = vec2{window.rect.w, window.rect.h},
         slider_border_color = color_to_vec(with_alpha(slider_border, 1.0)),
     })
@@ -880,29 +736,18 @@ imgui_update :: proc() {
         }
     }
     if imgui.CollapsingHeader("Input") {
-        if !app.disable_raw_input {
-            raw_input := app.mouse_input_source == .RAW
-            if imgui.Checkbox("Raw input", &raw_input) {
-                if raw_input {
-                    mouse_enable_raw_input_mode()
-                } else {
-                    mouse_disable_raw_input_mode()
-                }
-                game.user_config.raw_input_enabled = raw_input
-            }
+        if app.disable_raw_input {
+            imgui.TextDisabled("raw input disabled for this run (--disable-raw-input)")
         } else {
-            imgui.Text("Raw input disabled")
+            imgui.Checkbox("Raw input", &game.user_config.raw_input_enabled)
         }
-                
-        raw_active := is_raw_input_enabled()
-        imgui.BeginDisabled(!raw_active)
+
+        imgui.BeginDisabled(!game.user_config.raw_input_enabled || app.disable_raw_input)
         if imgui.Button("x##sensitivity_reset") do game.user_config.cursor_sensitivity = 1.0
         imgui.SameLine()
         imgui.SliderFloat("Cursor sensitivity##mouse", &game.user_config.cursor_sensitivity, 0.1, 5.0)
         imgui.EndDisabled()
-        if !raw_active {
-            imgui.TextDisabled("(cursor sensitivity requires raw input)")
-        }
+        imgui.TextDisabled("(applies to relative mouse input in play, never to tablets)")
         
         imgui.Text("\nKey bindings (click to rebind)")
         if imgui.BeginTable("keybinds", 2, imgui.TableFlags_RowBg | imgui.TableFlags_SizingFixedFit) {
@@ -921,20 +766,10 @@ imgui_update :: proc() {
             }
             imgui.EndTable()
         }
-        
-        /*
-        imgui.Text("Rebind mice")
-        if imgui.Button("primary") {
-            app.mouse_rebind_target = .PRIMARY
-        }
-        imgui.SameLine()
-        if imgui.Button("secondary") {
-            app.mouse_rebind_target = .SECONDARY
-        }
-        */
     }
     if imgui.CollapsingHeader("Debug") {
         imgui.Checkbox("Log Lua GC", &app.debug_log_lua_gc)
+        imgui.TextDisabled(fmt.ctprintf("cursor capture: %s", capture_blocker_names[input.capture_blocker]))
     }
 
     write_offset_window()

@@ -209,8 +209,8 @@ flashlight: struct {
 flashlight_reset :: proc() {
     flashlight.practice_carried_combo = practice_combo_before_start() if .PRACTICE in game.mods else 0
     scale := flashlight_target_scale(beatmap_music_time_ms(&game.beatmap))
-    flashlight.follow_from_px = mouse.pos
-    flashlight.follow_to_px = mouse.pos
+    flashlight.follow_from_px = input.cursor
+    flashlight.follow_to_px = input.cursor
     flashlight.follow_start_time_s = 0
     flashlight.scale_from = scale
     flashlight.scale_to = scale
@@ -255,9 +255,9 @@ flashlight_update :: proc(map_time: f64) {
         flashlight.scale_change_time_s = game.frame_clock_s
     }
 
-    if mouse.pos != flashlight.follow_to_px {
+    if input.cursor != flashlight.follow_to_px {
         flashlight.follow_from_px = flashlight_current_pos_px()
-        flashlight.follow_to_px = mouse.pos
+        flashlight.follow_to_px = input.cursor
         flashlight.follow_start_time_s = game.frame_clock_s
     }
 }

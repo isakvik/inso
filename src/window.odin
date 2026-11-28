@@ -157,8 +157,6 @@ window_init :: proc(rect: Rect, mode: Window_Mode) {
     window.focused = true
     window.mouse_inside = true
     window.resizable = true
-    
-    sdl.SetEventEnabled(.MOUSE_MOTION, false)
 
     window_set_mode(mode)
 }

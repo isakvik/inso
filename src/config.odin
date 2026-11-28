@@ -43,8 +43,6 @@ User_Configuration :: struct {
     window_height: f32,
     window_mode: Window_Mode,
     
-    primary_mouse_hwid: string,
-    secondary_mouse_hwid: string,
     cursor_size_multiplier: f32,
     cursor_sensitivity: f32,
     raw_input_enabled: bool,
@@ -133,12 +131,6 @@ config_load :: proc(path: string) -> (result: User_Configuration) {
         if v, ok := get(gen, "window_mode"); ok {
             result.window_mode = window_mode_from_string(v)
         }
-        if v, ok := get(gen, "primary_mouse_hwid"); ok {
-            result.primary_mouse_hwid = strings.clone(v)
-        }
-        if v, ok := get(gen, "secondary_mouse_hwid"); ok {
-            result.secondary_mouse_hwid = strings.clone(v)
-        }
         if v, ok := get(gen, "cursor_size_multiplier"); ok {
             if f, ok2 := strconv.parse_f32(v); ok2 do result.cursor_size_multiplier = f
         }
@@ -214,8 +206,6 @@ config_save :: proc(path: string) {
     ini.write_pair(w, "window_width",                  cfg.window_width)
     ini.write_pair(w, "window_height",                 cfg.window_height)
     ini.write_pair(w, "window_mode",                   window_mode_keys[cfg.window_mode])
-    ini.write_pair(w, "primary_mouse_hwid",            cfg.primary_mouse_hwid)
-    ini.write_pair(w, "secondary_mouse_hwid",          cfg.secondary_mouse_hwid)
     ini.write_pair(w, "cursor_size_multiplier",        cfg.cursor_size_multiplier)
     ini.write_pair(w, "cursor_sensitivity",            cfg.cursor_sensitivity)
     ini.write_pair(w, "raw_input_enabled",             cfg.raw_input_enabled)

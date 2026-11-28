@@ -225,14 +225,8 @@ process_hitobject_hittesting :: proc(visible_hobjs: []Hitobject, map_time: f64) 
         return
     }
 
-    if app.input_thread_active && game.mode == .PLAY {
+    if game.mode == .PLAY {
         process_hittesting_event_walk(visible_hobjs, map_time)
-        return
-    }
-
-    for valid_controller_press() {
-        consume_controller_press()
-        check_controller_press(visible_hobjs, map_time, game.input.mouse_pos)
     }
 }
 

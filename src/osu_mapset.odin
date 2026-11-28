@@ -654,9 +654,6 @@ mapset_parse_inso :: proc(mapset: ^Mapset, inso_file: string) -> Inso_Map {
                         }
                     case "BackgroundPipeline":
                         result.bg_pipeline_name = strings.clone(value, context.allocator)
-                    case "DoubleMouse":
-                        if val, ok := strconv.parse_u64(value); ok do result.double_mouse = val > 0
-                        else do notify_warn("inso [General]: invalid DoubleMouse '%s'", value)
                     case "Backbuffer":
                         if val, ok := strconv.parse_u64(value); ok do result.use_backbuffer = val > 0
                         else do notify_warn("inso [General]: invalid Backbuffer '%s'", value)

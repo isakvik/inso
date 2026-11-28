@@ -111,16 +111,6 @@ beatmap_on_init :: proc(map_reference: Map_Reference, beatmap: ^Beatmap, kept_mu
     beatmap^ = { map_reference = map_reference }
     _beatmap_allocate_internals(beatmap, kept_music)
 
-    if game.active_inso_map.double_mouse {
-        ok := mouse_enable_double_mouse_mode()
-        if !ok {
-            game.active_inso_map.double_mouse = false
-        } else {
-            game.input.mouse_keys_enabled = true
-            notify_warn("mouse keys enabled" if game.input.mouse_keys_enabled else "mouse keys disabled")
-        }
-    }
-    
     // map logic init
 
     for setting in Difficulty_Setting {

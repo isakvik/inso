@@ -319,17 +319,20 @@ _lua_dispatch_judgement_events :: proc(hobj_index: int, judgement: Judgement_Typ
     L := lua_beatmap.state
     typed := strings.concatenate({"judgement:", string(judgement_type_name(judgement))}, context.temp_allocator)
 
+    listeners := make([dynamic]Lua_Event_Registration, context.temp_allocator)
     for reg in lua_beatmap.event_registrations {
         per_object := !reg.is_global &&
             reg.class == .HITOBJECT &&
             reg.handle_key == u64(hobj_index) &&
             reg.name == "judgement"
         global := reg.is_global && (reg.name == "judgement" || reg.name == typed)
-        if !per_object && !global do continue
+        if per_object || global do append(&listeners, reg)
+    }
 
+    for reg in listeners {
         lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(reg.callback_ref))
         n_args := i32(2)
-        if per_object {
+        if !reg.is_global {
             _lua_push_event_target(L, .HITOBJECT, u64(hobj_index))
             n_args = 3
         }

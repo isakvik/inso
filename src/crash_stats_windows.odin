@@ -131,11 +131,11 @@ crash_stats_write :: proc(frame_count: u64, dt_ms: f64) {
 
     s.free_phys_memory_mb = get_free_phys_memory() / (1024 * 1024)
 
-    for arena in Memory_Arena_Type {
-        i := int(arena)
-        t := &memory.tracker[arena]
-        s.arena_current[i] = i64(t.alloc.current_memory_allocated)
-        s.arena_peak[i]    = i64(t.alloc.peak_memory_allocated)
+    for arena, t in memory.arenas {
+        i := int(t)
+        used := i64(arena.total_used)
+        s.arena_current[i] = used
+        s.arena_peak[i]    = max(s.arena_peak[i], used)
     }
 
     if lua_beatmap.last_callback != nil {
@@ -145,14 +145,15 @@ crash_stats_write :: proc(frame_count: u64, dt_ms: f64) {
 
     if frame_count == 0 {
         for gl.GetError() != gl.NO_ERROR {}
-        val: i32
-        gl.GetIntegerv(_GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &val)
-        if gl.GetError() == gl.NO_ERROR && val > 0 {
+        nvidia_total_kb: i32
+        gl.GetIntegerv(_GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &nvidia_total_kb)
+        if gl.GetError() == gl.NO_ERROR && nvidia_total_kb > 0 {
             _gpu_vendor = .NVIDIA
         } else {
             for gl.GetError() != gl.NO_ERROR {}
-            gl.GetIntegerv(_GL_TEXTURE_FREE_MEMORY_ATI, &val)
-            if gl.GetError() == gl.NO_ERROR && val > 0 {
+            amd_meminfo_kb: [4]i32
+            gl.GetIntegerv(_GL_TEXTURE_FREE_MEMORY_ATI, &amd_meminfo_kb[0])
+            if gl.GetError() == gl.NO_ERROR && amd_meminfo_kb[0] > 0 {
                 _gpu_vendor = .AMD
             }
             for gl.GetError() != gl.NO_ERROR {}

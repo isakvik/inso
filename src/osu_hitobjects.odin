@@ -170,7 +170,7 @@ resolve_hitsound :: proc(sample_set: Skin_Sample_Set, hitsound_type: Skin_Hitsou
     return skin_hitsound
 }
 
-hitobject_on_click :: proc(hobj: ^Hitobject, click_time: f64) -> (result: Judgement_Type) {
+hitobject_on_click :: proc(hobj: ^Hitobject, click_time: f64, slider_locked_key: int = 0) -> (result: Judgement_Type) {
     time_error_ms: f64
     
     #partial switch hobj.type {
@@ -192,7 +192,7 @@ hitobject_on_click :: proc(hobj: ^Hitobject, click_time: f64) -> (result: Judgem
     
     if result != .NONE {
         if hobj.type == .SLIDER {
-            result = slider_on_click(hobj, result, time_error_ms)
+            result = slider_on_click(hobj, result, time_error_ms, click_time, slider_locked_key)
         } else {
             result = judgement_new(hobj, result, time_error_ms)
             hobj.flags |= {.HAS_RESULT, .EXPIRED}
@@ -230,7 +230,7 @@ process_hitobject_hittesting :: proc(visible_hobjs: []Hitobject, map_time: f64) 
     }
 }
 
-check_controller_press :: proc(visible_hobjs: []Hitobject, press_time: f64, cursor_osupx: vec2) {
+check_controller_press :: proc(visible_hobjs: []Hitobject, press_time: f64, cursor_osupx: vec2, slider_locked_key: int) {
     game.input.last_valid_press_at = press_time
 
     front, clicked: ^Hitobject
@@ -252,7 +252,7 @@ check_controller_press :: proc(visible_hobjs: []Hitobject, press_time: f64, curs
         return
     }
 
-    judgement := hitobject_on_click(clicked, press_time)
+    judgement := hitobject_on_click(clicked, press_time, slider_locked_key)
     if judgement == .NONE {
         clicked.notelock_shake_at_ms = press_time
         return
@@ -285,7 +285,7 @@ editor_auto_hit :: proc(visible_hobjs: []Hitobject, map_time: f64) {
     }
 }
 
-process_expiring_hitobjects :: proc(expiring_hitobjects: ^sb.Swap_Buffer(int)) {
+process_expiring_hitobjects :: proc(expiring_hitobjects: ^sb.Swap_Buffer(int), play_input_steps: []Play_Input_Step) {
     map_time := beatmap_music_time_ms(&game.beatmap)
 
     for hobj_index in expiring_hitobjects.current {
@@ -296,7 +296,7 @@ process_expiring_hitobjects :: proc(expiring_hitobjects: ^sb.Swap_Buffer(int)) {
         expired: bool
         #partial switch hobj.type {
         case .SLIDER:
-            expired = slider_process(hobj, map_time)
+            expired = slider_process(hobj, map_time, play_input_steps)
         case .SPINNER:
             expired = spinner_process_expiry(hobj, map_time)
         case:

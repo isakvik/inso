@@ -95,8 +95,12 @@ memory_init :: proc() -> runtime.Allocator_Error {
     allocators := &memory.allocators
     
     for t in Memory_Arena_Type {
-        init_tracked_growing_arena(&arenas[t], &allocators[t], &memory.backing_alloc[t], &memory.tracker[t]) or_return
-    } 
+        when ODIN_DEBUG {
+            init_tracked_growing_arena(&arenas[t], &allocators[t], &memory.backing_alloc[t], &memory.tracker[t]) or_return
+        } else {
+            init_growing_arena(&arenas[t], &allocators[t]) or_return
+        }
+    }
     for slot in 0 ..< LAYER_SLOTS {
         init_growing_arena(&memory.command_buffer_arenas[slot], &memory.command_buffer_allocators[slot]) or_return
     }
@@ -223,7 +227,6 @@ main :: proc() {
             profiler_block_begin(.MESSAGE_HANDLING); defer profiler_block_end()
 
             if !input_pump(game_input_intent()) do running = false
-            app.ui_wants_mouse = imgui.GetIO().WantCaptureMouse
         }
 
         {
@@ -242,9 +245,6 @@ main :: proc() {
             io.DisplaySize = {window.rect.w, window.rect.h}
             io.DeltaTime = f32(time_current_frame - time_last_frame)
 
-            if game.mode != .EDITOR {
-                imgui.GetIO().WantCaptureMouse = false
-            }
             app.ui_enabled = game.mode == .EDITOR
             if window.resized && game.mode == .EDITOR {
                 beatmap_open(game.beatmap.map_reference, true)
@@ -253,6 +253,19 @@ main :: proc() {
             
             // prepare drawing
             begin_frame(renderer)
+
+            if app.ui_enabled && game.input.rebinding_key == .NONE {
+                app.ui_wants_mouse      = io.WantCaptureMouse
+                app.ui_wants_text_input = io.WantTextInput
+                app.ui_wants_keyboard   = io.WantTextInput || (io.WantCaptureKeyboard && io.NavVisible)
+            } else {
+                io.WantCaptureMouse     = false
+                io.WantCaptureKeyboard  = false
+                io.WantTextInput        = false
+                app.ui_wants_mouse      = false
+                app.ui_wants_text_input = false
+                app.ui_wants_keyboard   = false
+            }
         }
 
         {
@@ -262,7 +275,7 @@ main :: proc() {
             file_dialog_poll()
             audio_handle_device_change()
             when ODIN_OS == .Windows do audio_service_exclusive_retry()
-            if key_is_down(.LCTRL) && key_is_pressed(.F5) {
+            if game.input.rebinding_key == .NONE && !app.ui_wants_keyboard && key_mod_ctrl() && key_is_pressed(.F5) {
                 discover_maps("songs/")
                 discover_skins("skins/")
             }
@@ -462,7 +475,8 @@ open_external_skin :: proc(external_skin_path: string) -> (success: bool) {
 }
 
 imgui_update :: proc() {
-    imgui.Begin("Editor options")
+    window_flags := imgui.WindowFlags_NoInputs if game.input.rebinding_key != .NONE else imgui.WindowFlags{}
+    imgui.Begin("Editor options", nil, window_flags)
     defer imgui.End()
     
     imgui_dropdown_draw(&app.map_dropdown)
@@ -760,6 +774,8 @@ imgui_update :: proc() {
                 row_label := fmt.ctprintf("%s##%s", rebindable_input_key_names[key], fmt.enum_value_to_string(key))
                 if imgui.Selectable(row_label, is_rebinding, {.SpanAllColumns}) {
                     game.input.rebinding_key = key
+                    if key_is_pressed(.RETURN) do input_swallow_key(.RETURN)
+                    if key_is_pressed(.SPACE)  do input_swallow_key(.SPACE)
                 }
                 imgui.TableSetColumnIndex(1)
                 imgui.Text(fmt.ctprintf("%s", rebindable_input_key_code(key)))
@@ -779,7 +795,8 @@ write_offset_window :: proc() {
     if !app.offset_window_open do return
 
     imgui.SetNextWindowSize({220, 70}, .FirstUseEver)
-    if imgui.Begin("Universal Offset", &app.offset_window_open) {
+    window_flags := imgui.WindowFlags_NoInputs if game.input.rebinding_key != .NONE else imgui.WindowFlags{}
+    if imgui.Begin("Universal Offset", &app.offset_window_open, window_flags) {
         offset := c.int(game.user_config.universal_offset_ms)
         imgui.SetNextItemWidth(-1)
         if imgui.InputInt("##offset", &offset, 1, 5) {
@@ -803,6 +820,8 @@ handle_debug_ui_events :: proc() {
         game.user_config.skin_path = skin_ref.folder_path
     }
     
+    if game.input.rebinding_key != .NONE || app.ui_wants_text_input do return
+
     if key_is_pressed(.F1) {
         window.renderer.trace_frame = !window.renderer.trace_frame
     }
@@ -817,12 +836,10 @@ handle_debug_ui_events :: proc() {
     if key_is_pressed(.F4) {
         app.debug_display_memory_profiler = !app.debug_display_memory_profiler
         
-        for arena in Memory_Arena_Type {
-            track := memory.tracker[arena]
-            
-            fmt.println(fmt.enum_value_to_string(arena), " :: ",
-                "cur ", track.alloc.current_memory_allocated, 
-                ", peak ", track.alloc.peak_memory_allocated)
+        for arena, t in memory.arenas {
+            fmt.println(fmt.enum_value_to_string(t), " :: ",
+                "used ", arena.total_used,
+                ", reserved ", arena.total_reserved)
         }
 
         track := &memory.tracker[.GLOBAL]

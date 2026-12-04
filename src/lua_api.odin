@@ -183,8 +183,7 @@ luaapi_trigger_event :: proc "c" (L: ^lua.State) -> i32 {
     event_name := lua_string(1)
     n_extra_args := i32(lua.gettop(L)) - 1
 
-    for reg in lua_beatmap.event_registrations {
-        if reg.name != event_name do continue
+    for reg in lua_event_listeners_named(event_name) {
         lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(reg.callback_ref))
         if !reg.is_global {
             _lua_push_event_target(L, reg.class, reg.handle_key)
@@ -222,12 +221,11 @@ luaapi_schedule_event :: proc "c" (L: ^lua.State) -> i32 {
     context = lua_beatmap.odin_context
     delay_ms             := f64(lua.L_checknumber(L, 2))
     event_name, name_ref := lua_create_string_ref(1)
-    append(&lua_beatmap.scheduled_events, Scheduled_Event{
+    lua_schedule(Scheduled_Event{
         event_name   = event_name,
         name_ref     = name_ref,
         callback_ref = lua.NOREF,
         fire_at_ms   = beatmap_music_time_ms(&game.beatmap) + delay_ms,
-        persistent   = lua_beatmap.in_init,
     })
     return 0
 }
@@ -538,11 +536,12 @@ luaapi_hitobject_instance_funcs := []Lua_Function {
 
 }
 
+// note(isak): hitobjects live as long as the map, and so do their listeners. any number of userdata can
+// point at one hitobject (every fired event pushes a fresh one), so collecting one says nothing about it
 luaapi_hitobject_gc :: proc "c" (L: ^lua.State) -> (result: i32) {
     context = lua_beatmap.odin_context
     handle := cast(^int)lua.L_checkudata(L, 1, lua_classes[.HITOBJECT].name)
     _log_lua_gc(.HITOBJECT, u64(handle^))
-    lua_unregister_events_for_handle(.HITOBJECT, u64(handle^))
     return result
 }
 
@@ -1716,11 +1715,11 @@ luaapi_element_instance_funcs := []Lua_Function {
     "when enabled, the element tints with the hitobject's combo color." },
 }
 
+// note(isak): elements are append-only for the map's lifetime, same story as luaapi_hitobject_gc
 luaapi_element_gc :: proc "c" (L: ^lua.State) -> (result: i32) {
     context = lua_beatmap.odin_context
     handle := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     _log_lua_gc(.ELEMENT, u64(handle^))
-    lua_unregister_events_for_handle(.ELEMENT, u64(handle^))
     return result
 }
 

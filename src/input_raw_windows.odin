@@ -316,7 +316,7 @@ _raw_input_queue :: proc "contextless" (event: Raw_Input_Event) {
 // the base table covers the unprefixed set, E0-prefixed keys (navigation cluster, right-side
 // modifiers, keypad enter/divide) are handled separately, E1 only ever prefixes pause
 @(rodata)
-_raw_scancode_base_table := [0x59]sdl.Scancode {
+_raw_scancode_base_table := [0x7F]sdl.Scancode {
     0x01 = .ESCAPE,
     0x02 = ._1, 0x03 = ._2, 0x04 = ._3, 0x05 = ._4, 0x06 = ._5,
     0x07 = ._6, 0x08 = ._7, 0x09 = ._8, 0x0A = ._9, 0x0B = ._0,
@@ -336,7 +336,13 @@ _raw_scancode_base_table := [0x59]sdl.Scancode {
     0x47 = .KP_7, 0x48 = .KP_8, 0x49 = .KP_9, 0x4A = .KP_MINUS,
     0x4B = .KP_4, 0x4C = .KP_5, 0x4D = .KP_6, 0x4E = .KP_PLUS,
     0x4F = .KP_1, 0x50 = .KP_2, 0x51 = .KP_3, 0x52 = .KP_0, 0x53 = .KP_PERIOD,
-    0x56 = .NONUSBACKSLASH, 0x57 = .F11, 0x58 = .F12,
+    0x56 = .NONUSBACKSLASH, 0x57 = .F11, 0x58 = .F12, 0x59 = .KP_EQUALS,
+    0x5C = .INTERNATIONAL6,
+    0x64 = .F13, 0x65 = .F14, 0x66 = .F15, 0x67 = .F16, 0x68 = .F17, 0x69 = .F18,
+    0x6A = .F19, 0x6B = .F20, 0x6C = .F21, 0x6D = .F22, 0x6E = .F23,
+    0x70 = .INTERNATIONAL2, 0x71 = .LANG2, 0x72 = .LANG1, 0x73 = .INTERNATIONAL1,
+    0x76 = .F24, 0x77 = .LANG4, 0x78 = .LANG3, 0x79 = .INTERNATIONAL4,
+    0x7B = .INTERNATIONAL5, 0x7D = .INTERNATIONAL3, 0x7E = .KP_COMMA,
 }
 
 raw_key_to_sdl_scancode :: proc "contextless" (makecode: u16, flags: u16) -> sdl.Scancode {
@@ -349,6 +355,7 @@ raw_key_to_sdl_scancode :: proc "contextless" (makecode: u16, flags: u16) -> sdl
         case 0x35: return .KP_DIVIDE
         case 0x37: return .PRINTSCREEN
         case 0x38: return .RALT
+        case 0x45: return .NUMLOCKCLEAR
         case 0x46: return .PAUSE // ctrl+break
         case 0x47: return .HOME
         case 0x48: return .UP

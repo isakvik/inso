@@ -15,8 +15,6 @@ imgui_init :: proc() {
 
     imgui.FontAtlas_AddFontFromFileTTF(io.Fonts, "data/Roboto-Regular.ttf", 14)
     imgui_gl3.Init("#version 460")
-    ok := sdl.StartTextInput(window.handle)
-    assert(ok)
     
     app.map_dropdown = Imgui_Dropdown{
         label    = "Map",
@@ -112,34 +110,71 @@ audio_device_dropdown_apply :: proc() {
 
 
 sdl_scancode_to_imgui :: proc(sc: sdl.Scancode) -> imgui.Key {
+    if sc >= .A && sc <= .Z {
+        return imgui.Key(int(imgui.Key.A) + int(sc) - int(sdl.Scancode.A))
+    }
+    if sc >= ._1 && sc <= ._9 {
+        return imgui.Key(int(imgui.Key._1) + int(sc) - int(sdl.Scancode._1))
+    }
+    if sc >= .F1 && sc <= .F12 {
+        return imgui.Key(int(imgui.Key.F1) + int(sc) - int(sdl.Scancode.F1))
+    }
+    if sc >= .F13 && int(sc) < int(sdl.Scancode.F13) + 12 {
+        return imgui.Key(int(imgui.Key.F13) + int(sc) - int(sdl.Scancode.F13))
+    }
+    if sc >= .KP_1 && sc <= .KP_9 {
+        return imgui.Key(int(imgui.Key.Keypad1) + int(sc) - int(sdl.Scancode.KP_1))
+    }
+
     #partial switch sc {
-    case .TAB:        return .Tab
-    case .LEFT:       return .LeftArrow
-    case .RIGHT:      return .RightArrow
-    case .UP:         return .UpArrow
-    case .DOWN:       return .DownArrow
-    case .PAGEUP:     return .PageUp
-    case .PAGEDOWN:   return .PageDown
-    case .HOME:       return .Home
-    case .END:        return .End
-    case .INSERT:     return .Insert
-    case .DELETE:     return .Delete
-    case .BACKSPACE:  return .Backspace
-    case .SPACE:      return .Space
-    case .RETURN:     return .Enter
-    case .ESCAPE:     return .Escape
-    case .LCTRL:      return .LeftCtrl
-    case .LSHIFT:     return .LeftShift
-    case .LALT:       return .LeftAlt
-    case .RCTRL:      return .RightCtrl
-    case .RSHIFT:     return .RightShift
-    case .RALT:       return .RightAlt
-    case .A:          return .A
-    case .C:          return .C
-    case .V:          return .V
-    case .X:          return .X
-    case .Y:          return .Y
-    case .Z:          return .Z
+    case ._0:           return ._0
+    case .KP_0:         return .Keypad0
+    case .KP_PERIOD:    return .KeypadDecimal
+    case .KP_DIVIDE:    return .KeypadDivide
+    case .KP_MULTIPLY:  return .KeypadMultiply
+    case .KP_MINUS:     return .KeypadSubtract
+    case .KP_PLUS:      return .KeypadAdd
+    case .KP_ENTER:     return .KeypadEnter
+    case .TAB:          return .Tab
+    case .LEFT:         return .LeftArrow
+    case .RIGHT:        return .RightArrow
+    case .UP:           return .UpArrow
+    case .DOWN:         return .DownArrow
+    case .PAGEUP:       return .PageUp
+    case .PAGEDOWN:     return .PageDown
+    case .HOME:         return .Home
+    case .END:          return .End
+    case .INSERT:       return .Insert
+    case .DELETE:       return .Delete
+    case .BACKSPACE:    return .Backspace
+    case .SPACE:        return .Space
+    case .RETURN:       return .Enter
+    case .ESCAPE:       return .Escape
+    case .APOSTROPHE:   return .Apostrophe
+    case .COMMA:        return .Comma
+    case .MINUS:        return .Minus
+    case .PERIOD:       return .Period
+    case .SLASH:        return .Slash
+    case .SEMICOLON:    return .Semicolon
+    case .EQUALS:       return .Equal
+    case .LEFTBRACKET:  return .LeftBracket
+    case .BACKSLASH:    return .Backslash
+    case .RIGHTBRACKET: return .RightBracket
+    case .GRAVE:        return .GraveAccent
+    case .CAPSLOCK:     return .CapsLock
+    case .SCROLLLOCK:   return .ScrollLock
+    case .NUMLOCKCLEAR: return .NumLock
+    case .PRINTSCREEN:  return .PrintScreen
+    case .PAUSE:        return .Pause
+    case .LCTRL:        return .LeftCtrl
+    case .LSHIFT:       return .LeftShift
+    case .LALT:         return .LeftAlt
+    case .LGUI:         return .LeftSuper
+    case .RCTRL:        return .RightCtrl
+    case .RSHIFT:       return .RightShift
+    case .RALT:         return .RightAlt
+    case .RGUI:         return .RightSuper
+    case .APPLICATION:  return .Menu
     }
     return .None
 }

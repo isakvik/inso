@@ -116,8 +116,6 @@ window_mode_from_string :: proc(value: string) -> Window_Mode {
 
 
 window_init :: proc(rect: Rect, mode: Window_Mode) {
-    _platform_dpi_init()
-
     window.rect = rect
     window.handle = sdl.CreateWindow(
         fmt.ctprintf("inso - v%s", VERSION),
@@ -140,7 +138,6 @@ window_init :: proc(rect: Rect, mode: Window_Mode) {
         gl.GetString(gl.VENDOR), gl.GetString(gl.RENDERER), gl.GetString(gl.VERSION))
 
     window.graphics_vendor = gl_gpu_detect_vendor()
-    
     // note(isak): intel igpus break scissored glClear vs ClipControl(UPPER_LEFT), see slider_render_path()
 
     fragment_texture_units: i32
@@ -154,8 +151,8 @@ window_init :: proc(rect: Rect, mode: Window_Mode) {
     window.rect.y = f32(win_y)
 
     window.cursor_hidden = sdl.HideCursor()
-    window.focused = true
-    window.mouse_inside = true
+    window.focused = .INPUT_FOCUS in sdl.GetWindowFlags(window.handle)
+    window.mouse_inside = .MOUSE_FOCUS in sdl.GetWindowFlags(window.handle)
     window.resizable = true
 
     window_set_mode(mode)

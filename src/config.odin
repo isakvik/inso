@@ -164,7 +164,10 @@ config_load :: proc(path: string) -> (result: User_Configuration) {
         for key in Rebindable_Input_Key {
             if key == .NONE do continue
             if v, ok := get(gen, rebindable_input_key_names[key]); ok {
-                if n, ok2 := strconv.parse_int(v); ok2 do result.keys[key] = sdl.Scancode(n)
+                if n, ok2 := strconv.parse_int(v); ok2 && n > 0 {
+                    sc := sdl.Scancode(n)
+                    if sc != .ESCAPE do result.keys[key] = sc
+                }
             }
         }
     }
@@ -261,7 +264,11 @@ config_supply_default :: proc() -> (result: User_Configuration) {
         snaking_out_sliders_enabled = false,
         use_beatmap_combo_color_skips = true,
     }
-    result.keys[.K1] = .Z
-    result.keys[.K2] = .X
+    result.keys[.K1]                = .Z
+    result.keys[.K2]                = .X
+    result.keys[.QUICK_RETRY]       = .GRAVE
+    result.keys[.TOGGLE_MOUSE_KEYS] = .F10
+    result.keys[.OFFSET_UP]         = .KP_PLUS
+    result.keys[.OFFSET_DOWN]       = .KP_MINUS
     return
 }

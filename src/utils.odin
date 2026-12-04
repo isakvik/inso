@@ -19,7 +19,7 @@ _program_start_tsc: u64
 
 
 tsc_to_ms :: proc(tsc: u64) -> f64 {
-    return f64(tsc) / f64(_rdtsc_frequency / 1000)
+    return f64(tsc) * 1000 / f64(_rdtsc_frequency)
 }
 tsc_to_s :: proc(tsc: u64) -> f64 {
     return f64(tsc) / f64(_rdtsc_frequency)
@@ -145,24 +145,20 @@ size_units_str := [4]string {
 }
 
 init_growing_arena :: proc(arena: ^virtual.Arena, alloc: ^runtime.Allocator, size_mb: int = 1) -> runtime.Allocator_Error {
-    alloc_err := virtual.arena_init_growing(arena, reserved = 1)
+    alloc_err := virtual.arena_init_growing(arena, reserved = uint(size_mb * mem.Megabyte))
     assert(alloc_err == .None)
     alloc^ = virtual.arena_allocator(arena)
-    
+
     return alloc_err
 }
 
 init_tracked_growing_arena :: proc(
     arena: ^virtual.Arena, alloc: ^runtime.Allocator, backing: ^runtime.Allocator, track: ^Guarding_Allocator, size_mb: int = 1
 ) -> runtime.Allocator_Error {
-    alloc_err := virtual.arena_init_growing(arena, reserved = 1)
-    assert(alloc_err == .None)
-    
-    backing^ = virtual.arena_allocator(arena)
+    init_growing_arena(arena, backing, size_mb) or_return
     mem.tracking_allocator_init(&track.alloc, backing^)
     alloc^ = guarding_allocator(track)
-    
-    return alloc_err
+    return .None
 }
 
 init_static_arena :: proc(arena: ^virtual.Arena, alloc: ^runtime.Allocator, size: int = runtime.Megabyte) -> runtime.Allocator_Error {

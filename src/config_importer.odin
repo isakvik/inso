@@ -99,11 +99,25 @@ config_import_from_osu :: proc(osu_install_path: string) {
         }
     }
 
-    if v, ok := get(pairs, "keyOsuLeft"); ok {
-        if sc, ok2 := _osu_import_keybind(v); ok2 do cfg.keys[.K1] = sc
+    osu_keybinds := [?]struct { osu_key: string, target: Rebindable_Input_Key } {
+        { "keyOsuLeft",             .K1                },
+        { "keyOsuRight",            .K2                },
+        { "keyRetry",               .QUICK_RETRY       },
+        { "keyDisableMouseButtons", .TOGGLE_MOUSE_KEYS },
+        { "keyIncreaseAudioOffset", .OFFSET_UP         },
+        { "keyDecreaseAudioOffset", .OFFSET_DOWN       },
     }
-    if v, ok := get(pairs, "keyOsuRight"); ok {
-        if sc, ok2 := _osu_import_keybind(v); ok2 do cfg.keys[.K2] = sc
+    for bind in osu_keybinds {
+        if v, ok := get(pairs, bind.osu_key); ok {
+            if sc, ok2 := _osu_import_keybind(v); ok2 && sc != .ESCAPE && sc != .UNKNOWN {
+                previous := cfg.keys[bind.target]
+                for other in Rebindable_Input_Key {
+                    if other == .NONE || other == bind.target do continue
+                    if cfg.keys[other] == sc do cfg.keys[other] = previous
+                }
+                cfg.keys[bind.target] = sc
+            }
+        }
     }
 
     notify_info("imported osu settings from '%s'", cfg_path)
@@ -180,6 +194,17 @@ scancode_from_keys_name :: proc(name: string) -> (sdl.Scancode, bool) {
     case "Up":          return .UP, true
     case "Right":       return .RIGHT, true
     case "Down":        return .DOWN, true
+    case "Insert":      return .INSERT, true
+    case "Delete":      return .DELETE, true
+    case "Home":        return .HOME, true
+    case "End":         return .END, true
+    case "Prior", "PageUp":  return .PAGEUP, true
+    case "Next", "PageDown": return .PAGEDOWN, true
+    case "Add":         return .KP_PLUS, true
+    case "Subtract":    return .KP_MINUS, true
+    case "Multiply":    return .KP_MULTIPLY, true
+    case "Divide":      return .KP_DIVIDE, true
+    case "Decimal":     return .KP_PERIOD, true
     case "Oem1", "OemSemicolon":     return .SEMICOLON, true
     case "Oemplus":                  return .EQUALS, true
     case "Oemcomma":                 return .COMMA, true

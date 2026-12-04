@@ -602,6 +602,11 @@ mapset_handle_file :: proc(mapset: ^Mapset, file: os.File_Info, rel_prefix := ""
     return true
 }
 
+inso_subsection_name :: proc(line: string) -> (name: string, is_subsection: bool) {
+    if !strings.has_prefix(line, "[[") || !strings.has_suffix(line, "]]") do return
+    return line[2:len(line)-2], true
+}
+
 mapset_parse_inso :: proc(mapset: ^Mapset, inso_file: string) -> Inso_Map {
     result: Inso_Map
     context.allocator = memory.allocators[.MAPSET]
@@ -714,10 +719,10 @@ mapset_parse_inso :: proc(mapset: ^Mapset, inso_file: string) -> Inso_Map {
 
             for i in 1..<len(lines) {
                 line := lines[i]
-                if line[0:2] == "[[" && line[len(line)-2:] == "]]" {
+                if name, is_subsection := inso_subsection_name(line); is_subsection {
                     mapset_load_shader_entry(mapset, shader_params.name, shader_params.vs_path, shader_params.fs_path, shader_params.blend_mode, shader_params.depth_write)
                     shader_params = {}
-                    shader_params.name = line[2:len(line)-2]
+                    shader_params.name = name
                 } else {
                     key, value := get_key_value(line)
                     switch key {
@@ -753,10 +758,10 @@ mapset_parse_inso :: proc(mapset: ^Mapset, inso_file: string) -> Inso_Map {
 
             for i in 1..<len(lines) {
                 line := lines[i]
-                if line[0:2] == "[[" && line[len(line)-2:] == "]]" {
+                if name, is_subsection := inso_subsection_name(line); is_subsection {
                     mapset_load_buffer_entry(mapset, buf_params.name, buf_params.source, buf_params.size)
                     buf_params = {}
-                    buf_params.name = line[2:len(line)-2]
+                    buf_params.name = name
                 } else {
                     key, value := get_key_value(line)
                     switch key {
@@ -797,10 +802,10 @@ mapset_parse_inso :: proc(mapset: ^Mapset, inso_file: string) -> Inso_Map {
 
             for i in 1..<len(lines) {
                 line := lines[i]
-                if line[0:2] == "[[" && line[len(line)-2:] == "]]" {
+                if name, is_subsection := inso_subsection_name(line); is_subsection {
                     mapset_load_render_target_entry(mapset, rt_params.name, rt_params.format, rt_params.filter, rt_params.size, rt_params.depth, rt_params.clear_every_frame)
                     reset_rt_params(&rt_params)
-                    rt_params.name = line[2:len(line)-2]
+                    rt_params.name = name
                 } else {
                     key, value := get_key_value(line)
                     switch key {

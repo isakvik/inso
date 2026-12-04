@@ -37,6 +37,7 @@ UI_Component :: enum {
     REBIND_PROMPT,
     TOURNAMENT_WAITING_SCREEN,
     TOURNAMENT_COUNTDOWN,
+    OFFSET_INDICATOR,
 }
 
 ui_component_visible :: proc(c: UI_Component) -> bool {
@@ -54,6 +55,8 @@ ui_component_visible :: proc(c: UI_Component) -> bool {
     case .TOURNAMENT_COUNTDOWN:
         return game.tournament_client && !game.tournament_waiting_to_start &&
             game.beatmap_active && game.beatmap.music_time_ms < 0
+    case .OFFSET_INDICATOR:
+        return game.universal_offset_changed_at_s > 0 && offset_indicator_opacity() > 0
     }
     return false
 }
@@ -212,7 +215,7 @@ ui_update_timeline :: proc(ui: ^UI_Timeline, time_value: ^f64) -> (result: bool)
     ui.released = false
     
     press_position, pressed := input_press_position(.LEFT)
-    if !app.ui_wants_mouse && pressed && point_in_rect(press_position, timeline_hitbox) {
+    if !app.ui_wants_mouse && game.input.rebinding_key == .NONE && pressed && point_in_rect(press_position, timeline_hitbox) {
         ui.clicked = true
         ui.dragging = true
         ui.pause_on_release = game.paused
@@ -389,6 +392,38 @@ input_display_draw_screenspace :: proc() {
 
     render_input_key(game.input.m1, &tr[2], { window.rect.w, cy + y_step,   key, key }, color_magenta)
     render_input_key(game.input.m2, &tr[3], { window.rect.w, cy + 2*y_step, key, key }, color_magenta)
+}
+
+
+//////////////////////////////////////////////////////
+// note(isak): offset indicator
+
+OFFSET_INDICATOR_HOLD_S :: 1.0
+OFFSET_INDICATOR_FADE_S :: 0.5
+
+offset_indicator_opacity :: proc() -> f32 {
+    shown_for_s := game.frame_clock_s - game.universal_offset_changed_at_s
+    fade_left_s := OFFSET_INDICATOR_HOLD_S + OFFSET_INDICATOR_FADE_S - shown_for_s
+    return f32(clamp(fade_left_s / OFFSET_INDICATOR_FADE_S, 0, 1))
+}
+
+offset_indicator_draw_screenspace :: proc() {
+    if !ui_component_visible(.OFFSET_INDICATOR) do return
+
+    opacity := offset_indicator_opacity()
+    center_y := window.rect.h * 0.80
+    bar_h := to_ui_scale(36)
+
+    r_push_transform(window.screenspace_transform)
+    r_draw_rect(&window.renderer.quad_geometry,
+        {0, center_y - bar_h / 2, window.rect.w, bar_h}, with_alpha(color_black, 0.4 * opacity))
+
+    push_text(&window.renderer, fmt.tprintf("universal offset: %+d ms", game.user_config.universal_offset_ms),
+        pos     = {window.rect.w / 2, center_y},
+        size    = to_ui_scale(24),
+        color   = with_alpha(color_white, opacity),
+        align_h = .Center,
+        align_v = .Middle)
 }
 
 
@@ -594,7 +629,7 @@ rebind_screen_draw :: proc() {
             color = {255, 255, 255, 150},
             align_h = .Center,
             align_v = .Middle)
-        push_text(&window.renderer, "Press any key...",
+        push_text(&window.renderer, "Press any key (Esc to cancel)...",
             pos = {window.rect.w / 2, window.rect.h / 2 + to_ui_scale(24)},
             size = to_ui_scale(32),
             color = {255, 255, 255, 150},

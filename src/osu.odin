@@ -82,6 +82,7 @@ game: struct {
     ui_scale: f32,
 
     last_mode_switch_time: f64,
+    universal_offset_changed_at_s: f64,
 
     // note(isak): managed sounds to be used with the game_sound_* api. we create BASS streams
     // from samples, and then BASS handles the rest - not quite sure if we can further reuse sound data
@@ -233,12 +234,12 @@ Slider_Edge_Hitsound :: struct {
     hitsound:     Hitsound_Flags,
     normal_set:   u8,
     addition_set: u8,
-    timing_point_index: int, // note(isak): resolved with hitsound leniency at the edge's nominal time
+    timing_point_index: int, // note(isak): resolved with hitsound leniency at the edge's time
 }
 
 Slider_State :: struct {
     flags: Slider_Flags,
-    down_key: int, // note(isak): 0 = missed head or free (any key), 1 = k1 hit head, 2 = k2 hit head
+    locked_key: int, // note(isak): 0 = any key tracks. 1/2 = only that key tracks, until the other key is released
 
     velocity: f64,
     distance, duration_ms: f64,
@@ -249,6 +250,7 @@ Slider_State :: struct {
     
     path_travel_count, checked_repeats_count, checked_path_ticks_count: int,
     hit_judgement_count: int,
+    head_clicked_at_ms: f64,
     tracked_timestamp_at: f64,
     scorepoint_missed_at: f64,
     last_repeat_hit_per_end: [2]bool, // note(isak): indexed by repeat index % 2, 0 = tail end, 1 = head
@@ -536,11 +538,12 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
     tournament_update()
 
     handle_key_rebinding()
+    handle_universal_input_events()
 
     #partial switch game.mode {
         case .PLAY:
             if game.tournament_waiting_to_start {
-                if key_is_pressed(.RETURN) && key_is_down(.LCTRL) do tournament_request_start()
+                if key_is_pressed(.RETURN) && key_mod_ctrl() do tournament_request_start()
             } else {
                 handle_play_input_events()
             }
@@ -552,7 +555,6 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
         case .MAIN_MENU:
             handle_menu_input_events()
     }
-    handle_universal_input_events()
 
     if game.beatmap_active {
         beatmap_on_update(&game.beatmap)
@@ -578,8 +580,9 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
             game.playfield_dirty_transform = false
         }
     
-        process_expiring_hitobjects(&game.beatmap.expiring_hitobjects)
+        play_input_steps := build_play_input_steps(map_time)
         process_hitobject_hittesting(visible_hobjs, map_time)
+        process_expiring_hitobjects(&game.beatmap.expiring_hitobjects, play_input_steps)
         process_hitobject_phase_transitions()
         game_sounds_process_expiry()
         
@@ -606,6 +609,7 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
     
         hit_error_bar_draw_screenspace(&game.hit_error_bar)
         input_display_draw_screenspace()
+        offset_indicator_draw_screenspace()
         //accuracy_display_draw_screenspace()
         results_screen_draw()
     }
@@ -861,6 +865,17 @@ cursor_trail_draw :: proc(trail: ^Cursor_Trail, pos: vec2) {
     size := cursor_companion_size_px(.CURSOR_TRAIL)
     smooth := window.skin_textures[.CURSOR_MIDDLE].tex_id != 0
 
+    for event in input.events {
+        if event.kind != .CURSOR_MOVED do continue
+        elapsed_tsc := max(event.tsc - i64(_program_start_tsc), 0)
+        event_s := min(tsc_to_s(u64(elapsed_tsc)), now)
+        if smooth {
+            cursor_trail_add_smooth(trail, event.cursor, size.x, event_s)
+        } else {
+            cursor_trail_add_spaced(trail, event.cursor, event_s)
+        }
+    }
+
     if smooth {
         cursor_trail_add_smooth(trail, pos, size.x, now)
     } else {
@@ -890,6 +905,11 @@ cursor_trail_draw :: proc(trail: ^Cursor_Trail, pos: vec2) {
     if smooth {
         r_bind_pipeline({ pipeline = builtin_pipeline_slot(.QUAD) })
     }
+}
+
+universal_offset_adjust :: proc(delta_ms: int) {
+    game.user_config.universal_offset_ms += delta_ms
+    game.universal_offset_changed_at_s = game.frame_clock_s
 }
 
 
@@ -971,12 +991,20 @@ Rebindable_Input_Key :: enum {
     NONE,
     K1,
     K2,
+    QUICK_RETRY,
+    TOGGLE_MOUSE_KEYS,
+    OFFSET_UP,
+    OFFSET_DOWN,
 }
 
 rebindable_input_key_names := [Rebindable_Input_Key]string {
-    .NONE = "",
-    .K1 = "Primary",
-    .K2 = "Secondary",
+    .NONE              = "",
+    .K1                = "Primary",
+    .K2                = "Secondary",
+    .QUICK_RETRY       = "Quick retry",
+    .TOGGLE_MOUSE_KEYS = "Toggle mouse keys",
+    .OFFSET_UP         = "Increase offset",
+    .OFFSET_DOWN       = "Decrease offset",
 }
 
 

@@ -23,6 +23,7 @@ lua_beatmap: struct {
     registered_events: bit_set[Lua_Beatmap_Event_Type],
     event_registrations: [dynamic]Lua_Event_Registration,
     scheduled_events: [dynamic]Scheduled_Event,
+    next_schedule_order: u64,
     in_init: bool,
     in_judgement_dispatch: bool,
     watchdog_depth: int,
@@ -67,6 +68,7 @@ Scheduled_Event :: struct {
     
     persistent:       bool,
     persistent_fired: bool,
+    schedule_order:   u64,
 }
 
 
@@ -80,10 +82,8 @@ LUA_MEMORY_BUDGET :: 512 * mem.Megabyte
 // the sandbox. every chunk goes through lua_load_text_chunk, which only accepts source text
 LUA_BYTECODE_SIGNATURE :: '\x1b'
 
-// note(isak): unsafe libraries. you want a map where every note you hit deletes a random file from your PC?
-// this is how you get that. the base and string libs also carry a few escape hatches of their own:
-// loaders that accept bytecode or arbitrary paths, string.dump, and newproxy, whose __gc runs
-// script code outside any watchdog dispatch
+// note(isak): block loaders from base/string that accept bytecode or arbitrary paths, string.dump, 
+// and newproxy, whose __gc runs script code outside any watchdog dispatch
 LUA_UNSAFE_BASE_GLOBALS :: [?]cstring{ "dofile", "loadfile", "load", "loadstring", "newproxy" }
 
 lua_create_beatmap_script_context :: proc(script_path: string) {
@@ -110,6 +110,10 @@ lua_create_beatmap_script_context :: proc(script_path: string) {
     lua.open_table(state)
     lua.open_string(state)
     lua.open_math(state)
+    // note(isak): unsafe libraries. you want a map where every note you hit deletes a random file from your PC?
+    // this is how you get that
+    //lua.open_io(state)
+    //lua.open_os(state)
     lua_remove_unsafe_globals(state)
         
     lua_beatmap.odin_context = context
@@ -362,6 +366,16 @@ lua_unregister_events_for_handle :: proc(class: Lua_Class_Type, handle_key: u64)
     }
 }
 
+// note(isak): dispatch from this copy, never the live list. a callback can register more listeners, which
+// would otherwise join the dispatch that is running, and could keep doing so forever
+lua_event_listeners_named :: proc(name: string) -> []Lua_Event_Registration {
+    listeners := make([dynamic]Lua_Event_Registration, context.temp_allocator)
+    for reg in lua_beatmap.event_registrations {
+        if reg.name == name do append(&listeners, reg)
+    }
+    return listeners[:]
+}
+
 // note(isak): shared implementation for all three :register_event instance methods
 _register_event :: proc(L: ^lua.State, class: Lua_Class_Type, handle_key: u64) -> i32 {
     if !lua.isfunction(L, 3) {
@@ -387,13 +401,20 @@ _schedule_callback :: proc "c" (L: ^lua.State, fire_at_ms: f64) -> i32 {
     }
     lua.pushvalue(L, 2)
     callback_ref := lua.L_ref(L, lua.REGISTRYINDEX)
-    append(&lua_beatmap.scheduled_events, Scheduled_Event{
+    lua_schedule(Scheduled_Event{
         fire_at_ms   = fire_at_ms,
         callback_ref = callback_ref,
         name_ref     = lua.NOREF,
-        persistent   = lua_beatmap.in_init,
     })
     return 0
+}
+
+lua_schedule :: proc(event: Scheduled_Event) {
+    event := event
+    event.persistent = lua_beatmap.in_init
+    event.schedule_order = lua_beatmap.next_schedule_order
+    lua_beatmap.next_schedule_order += 1
+    append(&lua_beatmap.scheduled_events, event)
 }
 
 
@@ -402,29 +423,14 @@ _schedule_callback :: proc "c" (L: ^lua.State, fire_at_ms: f64) -> i32 {
 lua_drain_scheduled_events :: proc(time_ms: f64) {
     L := lua_beatmap.state
     if L == nil do return
-    i := 0
-    for i < len(lua_beatmap.scheduled_events) {
-        ev := lua_beatmap.scheduled_events[i]
-        if ev.persistent_fired || ev.fire_at_ms > time_ms {
-            i += 1
-            continue
-        }
 
-        // flag/remove before dispatch so a re-entrant schedule from the callback can't refire this one
-        if ev.persistent {
-            lua_beatmap.scheduled_events[i].persistent_fired = true
-            i += 1
-        } else {
-            unordered_remove(&lua_beatmap.scheduled_events, i)
-        }
-
+    for ev in _drain_due_scheduled_events(time_ms) {
         if ev.callback_ref != lua.NOREF {
             lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(ev.callback_ref))
             lua_pcall_with_watchdog(L, 0, 0, "schedule_at error:")
             if !ev.persistent do lua.L_unref(L, lua.REGISTRYINDEX, c.int(ev.callback_ref))
         } else {
-            for reg in lua_beatmap.event_registrations {
-                if reg.name != ev.event_name do continue
+            for reg in lua_event_listeners_named(ev.event_name) {
                 lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(reg.callback_ref))
                 if !reg.is_global {
                     _lua_push_event_target(L, reg.class, reg.handle_key)
@@ -435,6 +441,34 @@ lua_drain_scheduled_events :: proc(time_ms: f64) {
             if !ev.persistent do lua.L_unref(L, lua.REGISTRYINDEX, c.int(ev.name_ref))
         }
     }
+}
+
+// note(isak): whatever the callbacks schedule waits for the next drain. every dispatch here gets a fresh watchdog
+// budget, so a callback that schedules itself as already due would otherwise spin this drain forever
+_drain_due_scheduled_events :: proc(time_ms: f64) -> []Scheduled_Event {
+    due := make([dynamic]Scheduled_Event, context.temp_allocator)
+    i := 0
+    for i < len(lua_beatmap.scheduled_events) {
+        ev := &lua_beatmap.scheduled_events[i]
+        if ev.persistent_fired || ev.fire_at_ms > time_ms {
+            i += 1
+            continue
+        }
+
+        append(&due, ev^)
+        if ev.persistent {
+            ev.persistent_fired = true
+            i += 1
+        } else {
+            unordered_remove(&lua_beatmap.scheduled_events, i)
+        }
+    }
+
+    slice.sort_by(due[:], proc(a, b: Scheduled_Event) -> bool {
+        if a.fire_at_ms != b.fire_at_ms do return a.fire_at_ms < b.fire_at_ms
+        return a.schedule_order < b.schedule_order
+    })
+    return due[:]
 }
 
 lua_rearm_scheduled_events :: proc(time_ms: f64) {

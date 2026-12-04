@@ -45,10 +45,12 @@ Input_Event :: struct {
 }
 
 Input_Intent :: struct {
-    capture_cursor: bool,
-    confine_cursor: bool,
-    show_os_cursor: bool,
-    block_hotkeys:  bool,
+    capture_cursor:     bool,
+    confine_cursor:     bool,
+    show_os_cursor:     bool,
+    block_hotkeys:      bool,
+    enable_text_input:  bool,
+    cursor_sensitivity: f32,
 }
 
 Capture_Blocker :: enum {
@@ -77,6 +79,7 @@ capture_blocker_names := [Capture_Blocker]string {
 input: struct {
     events:          [dynamic]Input_Event,
     cursor:          vec2,
+    cursor_prev:     vec2,
     buttons:         Mouse_Buttons,
     buttons_prev:    Mouse_Buttons,
     buttons_pressed: Mouse_Buttons,
@@ -101,6 +104,22 @@ key_is_pressed :: proc "c" (code: sdl.Scancode) -> bool {
 
 key_is_released :: proc "c" (code: sdl.Scancode) -> bool {
     return input.keys_released[code]
+}
+
+key_mod_ctrl :: proc "c" () -> bool {
+    return input.keys[.LCTRL] || input.keys[.RCTRL]
+}
+
+key_mod_shift :: proc "c" () -> bool {
+    return input.keys[.LSHIFT] || input.keys[.RSHIFT]
+}
+
+key_mod_alt :: proc "c" () -> bool {
+    return input.keys[.LALT] || input.keys[.RALT]
+}
+
+key_mod_super :: proc "c" () -> bool {
+    return input.keys[.LGUI] || input.keys[.RGUI]
 }
 
 key_state :: proc "c" (code: sdl.Scancode) -> Button_State {
@@ -137,8 +156,30 @@ input_press_position :: proc(button: Mouse_Button) -> (position: vec2, pressed: 
 }
 
 input_swallow_key :: proc(code: sdl.Scancode) {
-    input.keys_prev[code] = input.keys[code]
+    if input.keys[code] {
+        input_platform.swallowed_keys[code] = true
+    }
+    input.keys[code] = false
+    input.keys_prev[code] = false
     input.keys_pressed[code] = false
+    input.keys_released[code] = false
+
+    write := 0
+    for event in input.events {
+        if event.kind == .KEY && event.scancode == code do continue
+        input.events[write] = event
+        write += 1
+    }
+    resize(&input.events, write)
+
+    io := imgui.GetIO()
+    if key := sdl_scancode_to_imgui(code); key != .None {
+        imgui.IO_AddKeyEvent(io, key, false)
+    }
+    imgui.IO_AddKeyEvent(io, .ImGuiMod_Ctrl,  key_mod_ctrl())
+    imgui.IO_AddKeyEvent(io, .ImGuiMod_Shift, key_mod_shift())
+    imgui.IO_AddKeyEvent(io, .ImGuiMod_Alt,   key_mod_alt())
+    imgui.IO_AddKeyEvent(io, .ImGuiMod_Super, key_mod_super())
 }
 
 
@@ -174,7 +215,9 @@ input_platform: struct {
     os_cursor_placed:       bool,
     os_cursor_placed_at:    vec2,
     global_cursor_known:    bool,
-    swallow_return:         bool,
+    swallowed_keys:         Keyboard_State,
+    text_input_active:      bool,
+    cursor_sensitivity:     f32,
     clock_anchor_ns:        i64,
     clock_anchor_tsc:       i64,
 }
@@ -188,6 +231,7 @@ input_init :: proc() {
     reserve(&input_platform.samples, 1024)
 
     _ = sdl.GetMouseState(&input.cursor.x, &input.cursor.y)
+    input.cursor_prev = input.cursor
     input_platform.global_cursor_known = sdl.GetCurrentVideoDriver() != "wayland"
 
     if !app.disable_raw_input {
@@ -204,6 +248,7 @@ input_mouse_from_raw_thread :: proc() -> bool {
 }
 
 input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
+    input.cursor_prev = input.cursor
     input.buttons_prev = input.buttons
     input.buttons_pressed = {}
     input.buttons_released = {}
@@ -215,6 +260,7 @@ input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
     clear(&input_platform.samples)
     input_sample_clock_anchor()
     input_platform.confine_wanted = intent.confine_cursor
+    input_platform.cursor_sensitivity = intent.cursor_sensitivity if intent.cursor_sensitivity > 0 else 1.0
     input_platform.frame_absolute_activity_tsc = 0
     input_platform.frame_relative_activity_tsc = 0
     input_platform.frame_pen_events = 0
@@ -240,10 +286,6 @@ input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
     slice.stable_sort_by(input_platform.samples[:], proc(a, b: Input_Sample) -> bool { return a.tsc < b.tsc })
     input_resolve_samples()
 
-    if input_platform.swallow_return {
-        input_swallow_key(.RETURN)
-        input_platform.swallow_return = false
-    }
     if window.mouse_needs_restore {
         if input.ownership == .FOLLOW_OS && !input_platform.global_cursor_known {
             _ = sdl.GetMouseState(&input.cursor.x, &input.cursor.y)
@@ -256,8 +298,9 @@ input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
     input_apply_mouse_grab(intent.confine_cursor || input_mouse_from_raw_thread())
     input_apply_os_cursor(intent.show_os_cursor)
     input_apply_hotkey_blocking(intent.block_hotkeys)
+    input_apply_text_input(intent.enable_text_input)
 
-    input_feed_imgui_mouse()
+    input_feed_imgui()
     return
 }
 
@@ -295,17 +338,54 @@ input_collect_raw_thread_events :: proc() {
     }
 }
 
-// note(isak): imgui replays the resolved stream, so it sees every click where it happened, from every
+// note(isak): imgui replays the resolved stream, so it sees every click and keystroke in order from every
 // device, including ones sdl never reports
-input_feed_imgui_mouse :: proc() {
+input_feed_imgui :: proc() {
     io := imgui.GetIO()
+    lctrl, rctrl   := input.keys_prev[.LCTRL],  input.keys_prev[.RCTRL]
+    lshift, rshift := input.keys_prev[.LSHIFT], input.keys_prev[.RSHIFT]
+    lalt, ralt     := input.keys_prev[.LALT],   input.keys_prev[.RALT]
+    lgui, rgui     := input.keys_prev[.LGUI],   input.keys_prev[.RGUI]
+    ctrl  := lctrl  || rctrl
+    shift := lshift || rshift
+    alt   := lalt   || ralt
+    super := lgui   || rgui
+
     for event in input.events {
         #partial switch event.kind {
-        case .CURSOR_MOVED:
-            imgui.IO_AddMousePosEvent(io, event.cursor.x, event.cursor.y)
         case .BUTTON:
             imgui.IO_AddMousePosEvent(io, event.cursor.x, event.cursor.y)
             imgui.IO_AddMouseButtonEvent(io, imgui_mouse_button(event.button), event.down)
+        case .KEY:
+            if key := sdl_scancode_to_imgui(event.scancode); key != .None {
+                imgui.IO_AddKeyEvent(io, key, event.down)
+            }
+            #partial switch event.scancode {
+            case .LCTRL:  lctrl  = event.down
+            case .RCTRL:  rctrl  = event.down
+            case .LSHIFT: lshift = event.down
+            case .RSHIFT: rshift = event.down
+            case .LALT:   lalt   = event.down
+            case .RALT:   ralt   = event.down
+            case .LGUI:   lgui   = event.down
+            case .RGUI:   rgui   = event.down
+            }
+            if new_ctrl := lctrl || rctrl; new_ctrl != ctrl {
+                ctrl = new_ctrl
+                imgui.IO_AddKeyEvent(io, .ImGuiMod_Ctrl, ctrl)
+            }
+            if new_shift := lshift || rshift; new_shift != shift {
+                shift = new_shift
+                imgui.IO_AddKeyEvent(io, .ImGuiMod_Shift, shift)
+            }
+            if new_alt := lalt || ralt; new_alt != alt {
+                alt = new_alt
+                imgui.IO_AddKeyEvent(io, .ImGuiMod_Alt, alt)
+            }
+            if new_super := lgui || rgui; new_super != super {
+                super = new_super
+                imgui.IO_AddKeyEvent(io, .ImGuiMod_Super, super)
+            }
         }
     }
     imgui.IO_AddMousePosEvent(io, input.cursor.x, input.cursor.y)
@@ -329,7 +409,7 @@ input_update_absolute_device_active :: proc() {
 sdl_timestamp_to_tsc :: proc(timestamp_ns: u64) -> i64 {
     if timestamp_ns == 0 do return input_platform.clock_anchor_tsc
     elapsed_ns := i64(timestamp_ns) - input_platform.clock_anchor_ns
-    return input_platform.clock_anchor_tsc + elapsed_ns * i64(_rdtsc_frequency) / 1_000_000_000
+    return input_platform.clock_anchor_tsc + i64(i128(elapsed_ns) * i128(_rdtsc_frequency) / 1_000_000_000)
 }
 
 input_collect_sdl_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
@@ -387,11 +467,6 @@ input_collect_sdl_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
         append(samples, Input_Sample{ tsc = tsc, kind = .BUTTON, button = button, down = event.pbutton.down })
 
     case .KEY_DOWN, .KEY_UP:
-        imgui.IO_AddKeyEvent(io, sdl_scancode_to_imgui(event.key.scancode), event.key.down)
-        if event.key.down && event.key.scancode == .RETURN && (event.key.mod & sdl.KMOD_ALT) != {} {
-            window_cycle_mode(window.mode)
-            input_platform.swallow_return = true
-        }
         if !input_raw_thread_is_active() && !event.key.repeat {
             append(samples, Input_Sample{ tsc = tsc, kind = .KEY, scancode = event.key.scancode, down = event.key.down })
         }
@@ -436,9 +511,10 @@ input_resolve_samples :: proc() {
     for sample in input_platform.samples {
         switch sample.kind {
         case .RELATIVE_MOTION:
-            input.cursor += sample.value * game.user_config.cursor_sensitivity
+            prev := input.cursor
+            input.cursor += sample.value * input_platform.cursor_sensitivity
             if input_platform.confine_wanted do input.cursor = input_clamp_to_window(input.cursor)
-            input_emit_cursor_moved(sample.tsc)
+            if input.cursor != prev do input_emit_cursor_moved(sample.tsc)
 
         case .ABSOLUTE_POSITION:
             position := input_clamp_to_window(sample.value) if input_platform.confine_wanted else sample.value
@@ -458,6 +534,12 @@ input_resolve_samples :: proc() {
             append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .BUTTON, button = sample.button, down = sample.down })
 
         case .KEY:
+            if sample.down {
+                input_platform.swallowed_keys[sample.scancode] = false
+            } else if input_platform.swallowed_keys[sample.scancode] {
+                input_platform.swallowed_keys[sample.scancode] = false
+                continue
+            }
             if input.keys[sample.scancode] == sample.down do continue
             input.keys[sample.scancode] = sample.down
             if sample.down do input.keys_pressed[sample.scancode] = true
@@ -469,6 +551,7 @@ input_resolve_samples :: proc() {
             append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .SCROLL, scroll = sample.value.y })
 
         case .RELEASE_ALL:
+            input_platform.swallowed_keys = {}
             for button in input.buttons {
                 append(&input.events, Input_Event{ tsc = sample.tsc, cursor = input.cursor, kind = .BUTTON, button = button })
             }
@@ -486,9 +569,11 @@ input_resolve_samples :: proc() {
 
 input_emit_cursor_moved :: proc(tsc: i64) {
     if n := len(input.events); n > 0 && input.events[n - 1].kind == .CURSOR_MOVED {
-        input.events[n - 1].tsc = tsc
-        input.events[n - 1].cursor = input.cursor
-        return
+        if input.events[n - 1].cursor == input.cursor do return
+        if input.events[n - 1].tsc == tsc {
+            input.events[n - 1].cursor = input.cursor
+            return
+        }
     }
     append(&input.events, Input_Event{ tsc = tsc, cursor = input.cursor, kind = .CURSOR_MOVED })
 }
@@ -631,6 +716,14 @@ input_apply_hotkey_blocking :: proc(blocked: bool) {
     if !input_platform.raw_input_thread_started || input_platform.hotkeys_blocked == blocked do return
     if raw_input_thread_set_hotkeys_blocked(blocked) {
         input_platform.hotkeys_blocked = blocked
+    }
+}
+
+input_apply_text_input :: proc(enabled: bool) {
+    if input_platform.text_input_active == enabled do return
+    ok := sdl.StartTextInput(window.handle) if enabled else sdl.StopTextInput(window.handle)
+    if ok {
+        input_platform.text_input_active = enabled
     }
 }
 

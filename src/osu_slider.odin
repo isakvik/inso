@@ -86,7 +86,7 @@ slider_ball_angle_at :: proc(hobj: ^Hitobject, map_time: f64) -> f32 {
     return 0
 }
 
-slider_process :: proc(hobj: ^Hitobject, map_time: f64) -> (expired: bool) {
+slider_process :: proc(hobj: ^Hitobject, map_time: f64, play_input_steps: []Play_Input_Step) -> (expired: bool) {
     slider := &hobj.slider_state
 
     // note(isak): one-time head miss check once the miss window has passed without a click
@@ -95,6 +95,7 @@ slider_process :: proc(hobj: ^Hitobject, map_time: f64) -> (expired: bool) {
     }
     else if .HEAD_CHECKED not_in slider.flags && map_time > hobj.start_time_ms + hitobject_timing_windows(hobj).ok {
         slider.flags |= {.HEAD_CHECKED}
+        slider.head_clicked_at_ms = hobj.start_time_ms + hitobject_timing_windows(hobj).ok
         final_head := judgement_new(hobj, .SLIDER_HEAD_MISS, hitobject_timing_windows(hobj).ok)
         if final_head != .SLIDER_HEAD_MISS && final_head != .MISS {
             slider.flags |= {.HEAD_HIT}
@@ -102,7 +103,15 @@ slider_process :: proc(hobj: ^Hitobject, map_time: f64) -> (expired: bool) {
     }
 
     if map_time >= hobj.start_time_ms && .FINALIZED not_in slider.flags {
-        slider_update(hobj, map_time)
+        if game.mode == .PLAY && len(play_input_steps) > 0 {
+            for step in play_input_steps {
+                if step.time_ms < hobj.start_time_ms do continue
+                slider_step(hobj, step.time_ms, step.cursor_osupx, step.k1_down, step.k2_down)
+            }
+        } else {
+            slider_step(hobj, map_time, game.input.mouse_pos, controller_key_down(1), controller_key_down(2))
+        }
+        slider_sync_slide_sounds(hobj, map_time)
     }
 
     // note(isak): score the slider at end_time, then keep it alive through the fade-out tail before teardown
@@ -123,7 +132,7 @@ slider_process :: proc(hobj: ^Hitobject, map_time: f64) -> (expired: bool) {
 // note(isak): slider head click is recorded, final judgement is deferred to slider_finalize.
 // the judgement commits before head state is set so the flags and slide sounds follow a
 // filter-overwritten result; the return value is mapped back to circle-space for the caller
-slider_on_click :: proc(hobj: ^Hitobject, result: Judgement_Type, timing_error_ms: f64) -> Judgement_Type {
+slider_on_click :: proc(hobj: ^Hitobject, result: Judgement_Type, timing_error_ms: f64, click_time: f64, locked_key: int) -> Judgement_Type {
     slider := &hobj.slider_state
 
     slider_head_judgement := result
@@ -137,12 +146,14 @@ slider_on_click :: proc(hobj: ^Hitobject, result: Judgement_Type, timing_error_m
 
     if final != .SLIDER_HEAD_MISS && final != .MISS {
         slider.flags |= {.HEAD_HIT, .HEAD_CHECKED}
+        slider.head_clicked_at_ms = click_time
         slider_start_slide_sounds(hobj, &game.active_map.timing_points[hobj.hitsound_timing_point_index])
     } else {
         slider.flags |= {.HEAD_CHECKED}
+        slider.head_clicked_at_ms = click_time
     }
 
-    slider.down_key = pressed_controller_key()
+    slider.locked_key = locked_key
 
     #partial switch final {
     case .SLIDER_HEAD_MISS: return .MISS
@@ -177,7 +188,7 @@ slider_repeat_judge :: proc(hobj: ^Hitobject, repeat_index: int, intended: Judge
     return hit
 }
 
-slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
+slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down, k2_down: bool) {
     slider := &hobj.slider_state
     slider_time_at := (map_time - hobj.start_time_ms)
     
@@ -185,16 +196,26 @@ slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
     ball_radius   := hitobject_radius_osupx(hobj)
     follow_radius := ball_radius * slider.follow_circle_radius_mult
 
-    // note(isak): if a specific key hit the head, the opposite key being pressed frees tracking to any key
-    if slider.down_key != 0 && controller_key_pressed(slider.down_key == 1 ? 2 : 1) {
-        slider.down_key = 0
+    head_hit     := .HEAD_HIT in slider.flags && map_time >= slider.head_clicked_at_ms
+    head_checked := .HEAD_CHECKED in slider.flags && map_time >= slider.head_clicked_at_ms
+
+    tracking_key := slider.locked_key if head_checked else 0
+    if tracking_key != 0 {
+        other_key_down := k2_down if tracking_key == 1 else k1_down
+        if !other_key_down {
+            slider.locked_key = 0
+            tracking_key = 0
+        }
     }
-    key_held := controller_key_down(1) || controller_key_down(2) if
-        slider.down_key == 0 else
-        controller_key_down(slider.down_key)
+    key_held: bool
+    switch tracking_key {
+    case 1: key_held = k1_down
+    case 2: key_held = k2_down
+    case:   key_held = k1_down || k2_down
+    }
     
-    is_over_sliderball := point_in_circle(game.input.mouse_pos, ball_pos, ball_radius)
-    is_over_sliderfollowcircle := point_in_circle(game.input.mouse_pos, ball_pos, follow_radius)
+    is_over_sliderball := point_in_circle(cursor_osupx, ball_pos, ball_radius)
+    is_over_sliderfollowcircle := point_in_circle(cursor_osupx, ball_pos, follow_radius)
 
     if game.mode == .EDITOR {
         key_held = true
@@ -210,14 +231,14 @@ slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
     // circle radius. this mirrors the sliderhead leniency that's now present in lazer, and missing it is the cause of
     // a good few frustrating slidertick misses in stable
     if .HEAD_CONTINGENCY_WINDOW_PASSED not_in slider.flags {
-        if .HEAD_HIT in slider.flags && is_over_sliderfollowcircle && key_held {
+        if head_hit && is_over_sliderfollowcircle && key_held {
             is_tracking = true
         }
 
-        osupx_per_ms := slider.distance / slider.duration_ms
+        osupx_per_ms := slider.distance / max(slider.duration_ms, 1)
         follow_radius_travel_time := f64(follow_radius) / osupx_per_ms
         
-        if .HEAD_HIT in slider.flags || 
+        if head_hit || 
             slider_time_at >= min(hitobject_timing_windows(hobj).ok, follow_radius_travel_time) {
             slider.flags |= {.HEAD_CONTINGENCY_WINDOW_PASSED}
         }
@@ -243,7 +264,7 @@ slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
     // note(isak): "contingency" check in the case of a late hit where ticks/repeats have passed before the
     // end of the timing window. we store them and process them in order once the timing window has passed.
     if .HEAD_CONTINGENCY_WINDOW_PASSED in slider.flags && slider.contingency_window_scorepoint_count > 0 {
-        if .HEAD_HIT in slider.flags {
+        if head_hit {
             contingency_repeat_edge := 1
             contingency_tick_index := 1
             for i in 0..<slider.contingency_window_scorepoint_count {
@@ -307,7 +328,7 @@ slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
         for slider.checked_path_ticks_count < slider.tick_count && slider_path_time_at >= first_tick_time + f64(slider.checked_path_ticks_count) * slider.tick_interval_ms {
             slider.checked_path_ticks_count += 1
             
-            if is_tracking && .HEAD_CHECKED in slider.flags {
+            if is_tracking && head_checked {
                 if slider_scorepoint_judge(hobj, .SLIDER_SMALL_SCOREPOINT) {
                     tick_geometric := heading_back ? slider.tick_count + 1 - slider.checked_path_ticks_count : slider.checked_path_ticks_count
                     slider.tick_hits[tick_geometric - 1] = true
@@ -330,7 +351,7 @@ slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
             for &hit in slider.tick_hits do hit = false
 
             repeat_index := slider.checked_repeats_count - 1
-            if is_tracking && .HEAD_CHECKED in slider.flags  {
+            if is_tracking && head_checked {
                 if slider_repeat_judge(hobj, repeat_index, .SLIDER_LARGE_SCOREPOINT) {
                     slider_play_edge_hitsound(hobj, slider.checked_repeats_count)
                 }
@@ -346,8 +367,11 @@ slider_update :: proc(hobj: ^Hitobject, map_time: f64) {
             }
         }
     }
+}
 
-    should_slide := .HEAD_CHECKED in slider.flags && is_tracking && !game.paused
+slider_sync_slide_sounds :: proc(hobj: ^Hitobject, map_time: f64) {
+    slider := &hobj.slider_state
+    should_slide := .HEAD_CHECKED in slider.flags && .TRACKING in slider.flags && !game.paused
     if should_slide {
         if slider.slide_sound == {} {
             slider_start_slide_sounds(hobj, &game.active_map.timing_points[game.beatmap.current_timing_point_index_inherited])
@@ -465,10 +489,11 @@ slider_reset_transient :: proc(hobj: ^Hitobject) {
     slider_clear_handles(hobj)
 
     slider.flags = {}
-    slider.down_key = 0
+    slider.locked_key = 0
     slider.checked_repeats_count = 0
     slider.checked_path_ticks_count = 0
     slider.hit_judgement_count = 0
+    slider.head_clicked_at_ms = 0
     slider.tracked_timestamp_at = 0
     slider.scorepoint_missed_at = 0
     slider.last_repeat_hit_per_end = {}

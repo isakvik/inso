@@ -59,6 +59,8 @@ app: struct {
     
     ui_enabled: bool,
     ui_wants_mouse: bool,
+    ui_wants_keyboard: bool,
+    ui_wants_text_input: bool,
     map_dropdown: Imgui_Dropdown,
     skin_dropdown: Imgui_Dropdown,
     audio_device_dropdown: Imgui_Dropdown,

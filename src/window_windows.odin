@@ -12,9 +12,6 @@ foreign _window_user32 {
     SetWindowPos  :: proc(hWnd, hWndInsertAfter: windows.HWND, X, Y, cx, cy: i32, uFlags: windows.UINT) -> windows.BOOL ---
 }
 
-_platform_dpi_init :: proc() {
-    windows.SetProcessDPIAware()
-}
 
 // note(isak): the window is created SDL_WINDOW_TRANSPARENT, and end_frame already forces every
 // pixel to alpha 1.0, yet DWM keeps presenting a client launched with nothing opaque drawn

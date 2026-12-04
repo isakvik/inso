@@ -232,8 +232,6 @@ beatmap_on_update :: proc(beatmap: ^Beatmap) {
     }
 }
 
-import fmt "core:fmt"
-
 // note(isak): steps the fixed-rate simulation clock up to the current music time, dispatching on_fixed_update and
 // draining scheduled events on each whole tick rather than once per render frame
 beatmap_advance_fixed_clock :: proc(beatmap: ^Beatmap) {
@@ -388,13 +386,15 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
 
     if keep_position {
         // note(isak): music_time_before_load is the raw playhead, so restore the audio position
-        // directly rather than through the master-time beatmap_seek - this is an exact round-trip
+        // directly rather than through the master-time beatmap_seek - this is an exact round-trip.
+        // the music is still paused here, and a paused read-back lags by the output latency, so the
+        // interpolator only gets primed and the playhead takes the exact value
         if music_time_before_load >= 0 {
             sound_set_position_ms(&game.beatmap.music, music_time_before_load)
-            game.beatmap.music_time_ms = beatmap_music_position_interpolated_ms(&game.beatmap)
-        } else {
-            game.beatmap.music_time_ms = music_time_before_load
+            _ = beatmap_music_position_interpolated_ms(&game.beatmap)
         }
+        game.beatmap.music_time_ms = music_time_before_load
+        game.beatmap.auto_last_hit_time_ms = beatmap_music_time_ms(&game.beatmap)
         if !game.paused {
             sound_resume(&game.beatmap.music)
         }

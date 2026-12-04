@@ -7,6 +7,20 @@ extra features
         --validate-shaders folded into inso.exe + teardown re-upload
         import verify-pass (needs map index)
 
+    security cases to handle (untrusted maps, see shokado_plan.txt step 1)
+        hang from draw volume, not shader code: lua can submit huge meshes/instances/post passes
+            can trip the OS timeout even with builtin shaders
+            blacklist marker hashes scripts + .inso + shaders, not only the pipeline
+            draw time cap: gpu frame time over a generous threshold for several frames -> unload the map
+            rudimentary per-frame caps on lua submissions (mesh vertices x instances, quad area)
+        marker written before shader compile, not before first use (driver compiler can hang too)
+        relaunch loop: failure count, drop to menu with the map disabled after a repeat
+        image decode: stbi.info size check before load, handle failed decode (nil pixels)
+        lua watchdog vs jit: verify count hook fires in compiled traces (test: while true do end)
+        corpus of bad maps as regression test: compile error, infinite shader loop, lua infinite loop,
+            oversized image, huge mesh
+        tournament listener (port 8727): packets from the LAN are untrusted input too
+
     lua: on_timing_point(time_ms, red/green) since we don't handle greenlines any way now
     custom mods (load inso/lua into any map)
     lua: Animation:frames() is dead, no texture arrays get created (wire up texture_array_from_files or drop it)

@@ -1,0 +1,128 @@
+untrusted maps, atlas, bento: plan
+written 2026-12-04. nothing here has been compiled or tested yet.
+shokado is 0.1.0-alpha (released 2026-11-30). docs: https://shokado.org   repo: https://github.com/shokado/shokado
+
+
+GOAL
+
+players can download arbitrary maps and run them:
+- the program does not crash on a bad map.
+- failures give a reasonable error.
+- a rendering hang is recovered from.
+- the offending pipeline does not hang again on later map loads, until its files are edited.
+
+secondary: a richer shader language for mappers (bento), and a path to vulkan later.
+
+constraints:
+- no bindless textures (removed in 4e9538f, vendor support).
+- windows + linux. hot reload keeps working.
+- tournament mode: no resets mid-map, so prevention over recovery there.
+
+
+ORDER
+
+steps 1 and 2 depend on nothing and are done on the current stack (GLSL straight to the driver).
+step 3 decides whether 4 happens. nothing depends on bento.
+
+
+1. RECOVERY AND BLACKLIST          -> meets the goal on its own
+
+   a. refuse the map when a shader fails to compile or link, with the driver log as the error.
+   b. run the bundled glslang at map load so the same shader is accepted or rejected on every vendor.
+   c. robust GL context + reset notification, poll glGetGraphicsResetStatus per frame.
+      on reset: relaunch into the same map with its shaders disabled (or dialog + exit).
+      no in-process rebuild of GL state for now.
+   d. on-disk marker: before a pipeline's first use, write and flush a hash of its source files
+      (+ GPU and driver version). clear after N good frames. marker still present at startup or
+      after a reset -> pipeline is blacklisted. editing the files changes the hash and lifts it.
+   e. draw time cap: heavy data can trip the OS timeout even with builtin shaders, and a running
+      draw can't be cancelled. so back out of the map ourselves before it gets that far:
+      - GPU frame time (existing timer queries) over a generous threshold for several consecutive
+        frames -> unload the map with an error. the threshold is far above playable and far below
+        the OS timeout (~2 s per job on windows), so no tuning per machine and no override UI.
+      - rudimentary caps on what lua can submit per frame (mesh vertices x instances, quad area),
+        so one frame can't jump from fine to fatal.
+      a single frame that still exceeds the timeout falls through to c and d.
+   f. watchdog thread: no completed frame for several seconds -> record the blacklist entry and kill
+      the process. covers hangs where no reset is delivered.
+   g. tournament: preflight the whole map pool on the stage machines.
+
+   leads to: every goal bullet for shaders. the other untrusted inputs (stb_image, audio, .osu
+   parser, paths) are separate work.
+
+
+2. ATLAS + REGION TABLE            -> removes the out-of-spec sampler indexing, fixes the mapper contract
+
+   a. one layered texture at unit 0, pages as layers, packed with vendor:stb/rect_pack.
+      decide page size and a memory budget (a 4096^2 RGBA8 page is 64 MB).
+   b. region table in a storage buffer, one entry per global texture slot: rect, layer, flags.
+      the existing slot layout becomes indices into it. texIndex in Quad selects a region.
+   c. a few direct units for what can't be atlased: render targets, backbuffer, slider framebuffer,
+      oversized images, per-frame dynamic textures, non-RGBA8 formats. number of units to decide.
+   d. shared GLSL header with the helpers (sample, size, texel) and one globalData declaration.
+      mappers only handle local uv; helpers clamp/wrap in local space, then map into the region.
+        clamp:   half a texel inside the region
+        repeat:  one pixel gutter copied from the opposite edge
+        nearest: snap to texel centres
+   e. animation frames become regions (slot + frame). srcSlots stays: ids resolved through the table.
+   f. port the builtin shaders and the existing maps to the helpers.
+
+   leads to: no per-quad index into a sampler array, no 32-unit limit per draw, and a mapper
+   contract (texture ids + helpers) that is the same in GLSL and in bento.
+   holds only while textures have a single mip level.
+
+
+3. BENTO SPIKE                     -> go / no-go for step 4
+
+   needs the compiler on a machine. port quad.vs.glsl and the "good bye mr jack" shaders, then check:
+   - generated GLSL has explicit binding and location qualifiers.
+   - mat3 fields in a std140 constant buffer.
+   - one module generated for two entry points without cloning.
+   - whether a `with` context can carry bound textures (decides how texture helpers are called).
+   - whether struct fields can be private (hiding the raw atlas binding).
+   - output matches the GLSL originals: render both to a target and diff.
+   - works on NVIDIA, AMD and Intel.
+   ask upstream early about #12, private fields, and rejecting stored handles on GL.
+
+   leads to: a decision. if no-go, steps 1 and 2 stand and maps stay GLSL.
+
+
+4. BENTO MIGRATION                 -> richer language, typed engine contract (only if 3 passes)
+
+   a. vendor bento.h at a pinned version, build like the sokol libs, odin bindings from the header.
+   b. per shader: bto_parse -> bto_sema -> skd_link -> skd_opt -> skd_gen("GLSL") -> sg.make_shader.
+      capped allocator per map compile; reporter feeds notify_warn with file:line:col.
+   c. engine module "inso" as bytecode: Globals, varyings, texture helpers, binding numbers.
+      replaces the shared GLSL header from 2d.
+   d. cap source size and generated GLSL size. read-only IR walk rejecting stored texture handles
+      and oversized locals, if the spike shows it is simple.
+   e. mapper side: docs, example shaders, a version field in .inso so old GLSL maps fail clearly.
+   f. keep GLSL working until bento passes on all three vendors, then rewrite the maps and drop it.
+      validate_shaders moves to the "null" target and the bundled glslang goes away.
+   g. don't land the switch close to a tournament.
+
+   leads to: mapper shaders in bento. the driver only sees generated GLSL. step 1 stays in place.
+
+
+5. VULKAN                          -> later, not planned in detail
+
+   SPIR-V from the same bento sources. needs a renderer restructure: resource creation, binding
+   and device-loss handling behind one layer. in-process recovery belongs here.
+
+
+REJECTED
+
+- loop iteration caps and other IR rewriting (index clamping, zero-initialisation): complex, on an
+  unstable API, and they don't bound frame time. step 1 covers the same failures.
+- a GLSL frontend for shokado IR.
+- SPIR-V cross-compilation: adds little over glslang validation while inso is GL-only.
+- bindless textures.
+
+
+RISKS
+
+- shokado is an alpha with one main author: expect churn. fallback is staying on GLSL after step 2.
+- the driver still compiles the generated GLSL, so driver bugs remain.
+- RenderDoc and driver logs show generated GLSL, not bento source.
+- strict float semantics can change results in the last bits.
+- mappers lose copy-paste from the GLSL ecosystem.

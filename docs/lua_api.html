@@ -40,7 +40,7 @@
 </head>
 <body>
 
-<h1>Lua API for inso v0.3.8</h1>
+<h1>Lua API for inso v0.3.9</h1>
 <p class="note">documentation automatically generated from the engine's API registration tables</p>
 <p class="note">a method with return type <span class="sig s">self</span> returns its own object, so calls can be chained.</p>
 <nav class="toc">
@@ -235,7 +235,7 @@
 <tr><td><code class="sig"><span class="self">self</span> <span class="receiver">element</span><span class="punctuation">:</span><span class="function">set_premultiplied</span><span class="punctuation">(</span> <span class="type">bool</span> <span class="argument">enabled</span> <span class="punctuation">)</span></code><div class="desc">composites the element as an already-premultiplied source (e.g. a captured render target sampled back out) using premultiplied-over blend instead of straight alpha. builtin quad shader only.</div></td></tr>
 <tr><td><code class="sig"><span class="self">self</span> <span class="receiver">element</span><span class="punctuation">:</span><span class="function">set_render_target</span><span class="punctuation">(</span> <span class="type">string</span> <span class="argument">render_target_name</span> <span class="punctuation">)</span></code><div class="desc">redirects this element's draws into the named render target instead of the screen.</div></td></tr>
 <tr><td><code class="sig"><span class="self">self</span> <span class="receiver">element</span><span class="punctuation">:</span><span class="function">set_animation</span><span class="punctuation">(</span> <span class="type">Animation</span> <span class="argument">animation</span> <span class="punctuation">)</span></code><div class="desc">attaches an animation list to the element.</div></td></tr>
-<tr><td><code class="sig"><span class="self">self</span> <span class="receiver">element</span><span class="punctuation">:</span><span class="function">set_mesh</span><span class="punctuation">(</span> <span class="type">string</span> <span class="argument">buffer_name</span><span class="punctuation">,</span> <span class="type">int</span> <span class="argument">vertex_count</span> <span class="punctuation">=</span> <span class="number">0</span> <span class="punctuation">)</span></code><div class="desc">marks the element as mesh-drawn, sourcing geometry from the named SSBO instead of the quad batch.</div></td></tr>
+<tr><td><code class="sig"><span class="self">self</span> <span class="receiver">element</span><span class="punctuation">:</span><span class="function">set_mesh</span><span class="punctuation">(</span> <span class="type">string</span> <span class="argument">buffer_name</span><span class="punctuation">,</span> <span class="type">int</span> <span class="argument">vertex_count</span> <span class="punctuation">=</span> <span class="number">0</span> <span class="punctuation">)</span></code><div class="desc">marks the element as mesh-drawn, sourcing geometry from the named SSBO instead of the quad batch. the element's texture is sampled as textures[0].</div></td></tr>
 <tr><td><code class="sig"><span class="self">self</span> <span class="receiver">element</span><span class="punctuation">:</span><span class="function">use_combo_color</span><span class="punctuation">(</span> <span class="type">bool</span> <span class="argument">enabled</span> <span class="punctuation">)</span></code><div class="desc">when enabled, the element tints with the hitobject's combo color.</div></td></tr>
 </tbody>
 </table>

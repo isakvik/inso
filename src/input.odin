@@ -204,6 +204,7 @@ Input_Sample :: struct {
 input_platform: struct {
     samples:                [dynamic]Input_Sample,
     raw_input_thread_started: bool,
+    x11_pointer_kind_hook_installed: bool,
     hotkeys_blocked:        bool,
     confine_wanted:         bool,
     mouse_grabbed:          bool,
@@ -236,11 +237,30 @@ input_init :: proc() {
 
     if !app.disable_raw_input {
         input_platform.raw_input_thread_started = raw_input_thread_start()
+        when ODIN_OS == .Linux {
+            if sdl.GetCurrentVideoDriver() == "x11" {
+                input_platform.x11_pointer_kind_hook_installed = x11_install_pointer_kind_hook()
+            }
+        }
     }
 }
 
 input_raw_thread_is_active :: proc() -> bool {
     return input_platform.raw_input_thread_started && raw_input_thread_registered()
+}
+
+// note(isak): whichever source can tell a mouse from an absolute device decides which kind moved last.
+// sdl's own mouse motion only stands in when there's none
+input_platform_tracks_pointer_kind :: proc() -> bool {
+    return input_raw_thread_is_active() || input_platform.x11_pointer_kind_hook_installed
+}
+
+input_motion_from_absolute_pointer :: proc(mouse: sdl.MouseID) -> bool {
+    when ODIN_OS == .Linux {
+        return x11_pointer_is_known_absolute(u32(mouse))
+    } else {
+        return false
+    }
 }
 
 input_mouse_from_raw_thread :: proc() -> bool {
@@ -412,9 +432,21 @@ sdl_timestamp_to_tsc :: proc(timestamp_ns: u64) -> i64 {
     return input_platform.clock_anchor_tsc + i64(i128(elapsed_ns) * i128(_rdtsc_frequency) / 1_000_000_000)
 }
 
+// note(isak): linux stamps sdl events with the pump time, like lazer. sdl's x11 stamps keys and buttons with
+// pump time anyway and relative motion with the server's ms clock read as ns, and its wayland stamps drift
+// (offset fixed at the first event, only ever lowered, MONOTONIC against MONOTONIC_RAW). sdl's queue is in
+// arrival order, and equal stamps keep that order through the stable sort
+input_sdl_event_tsc :: proc(event: ^sdl.Event) -> i64 {
+    when ODIN_OS == .Windows {
+        return sdl_timestamp_to_tsc(event.common.timestamp)
+    } else {
+        return input_platform.clock_anchor_tsc
+    }
+}
+
 input_collect_sdl_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
     io := imgui.GetIO()
-    tsc := sdl_timestamp_to_tsc(event.common.timestamp)
+    tsc := input_sdl_event_tsc(event)
     samples := &input_platform.samples
 
     #partial switch event.type {
@@ -422,15 +454,15 @@ input_collect_sdl_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
         touch := event.motion.which == sdl.TOUCH_MOUSEID
         if touch {
             input_note_device_activity(tsc, absolute = true)
-        } else if !input_raw_thread_is_active() {
-            // note(isak): without our raw thread, sdl's mouse motion is the only hint a relative device
-            // moved. an absolute pointer device (OTD uinput on linux) can't be told apart from a mouse here
+        } else if !input_platform_tracks_pointer_kind() {
+            // note(isak): an absolute pointer device (OTD uinput on wayland) can't be told apart from a mouse here
             input_note_device_activity(tsc, absolute = false)
         }
 
         switch {
         case input.ownership == .FOLLOW_OS || touch:
             append(samples, Input_Sample{ tsc = tsc, kind = .ABSOLUTE_POSITION, value = { event.motion.x, event.motion.y } })
+        case input_motion_from_absolute_pointer(event.motion.which):
         case !input_platform.raw_input_thread_started:
             append(samples, Input_Sample{ tsc = tsc, kind = .RELATIVE_MOTION, value = { event.motion.xrel, event.motion.yrel } })
         }

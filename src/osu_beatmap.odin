@@ -294,6 +294,7 @@ beatmap_on_destroy :: proc(beatmap: ^Beatmap) {
 beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_assets: bool = false) {
     ref, keep_position := ref, keep_position
     load_start := time_s_since_beginning_of_program()
+    smoke_clear()
 
     music_time_before_load: f64
     if keep_position {

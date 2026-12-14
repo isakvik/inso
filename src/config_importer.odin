@@ -106,6 +106,7 @@ config_import_from_osu :: proc(osu_install_path: string) {
         { "keyDisableMouseButtons", .TOGGLE_MOUSE_KEYS },
         { "keyIncreaseAudioOffset", .OFFSET_UP         },
         { "keyDecreaseAudioOffset", .OFFSET_DOWN       },
+        { "keyOsuSmoke",            .SMOKE             },
     }
     for bind in osu_keybinds {
         if v, ok := get(pairs, bind.osu_key); ok {

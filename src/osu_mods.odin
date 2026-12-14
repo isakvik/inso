@@ -12,6 +12,7 @@ Osu_Mod :: enum {
 
     DIFFICULTY_ADJUST,
     PRACTICE,
+    INFINITE_SMOKE,
 }
 
 Osu_Mods :: distinct bit_set[Osu_Mod]
@@ -32,6 +33,7 @@ osu_mod_table := [Osu_Mod]Osu_Mod_Info {
 
     .DIFFICULTY_ADJUST = { name = "Difficulty adjust", apply_to_map = difficulty_adjust_apply_to_map },
     .PRACTICE          = { name = "Practice" },
+    .INFINITE_SMOKE    = { name = "Infinite smoke" },
 }
 
 

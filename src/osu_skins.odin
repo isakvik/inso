@@ -89,6 +89,7 @@ Skin_Element_Type :: enum u32 {
     SLIDER_START_CIRCLE,
     SLIDER_START_CIRCLE_OVERLAY,
     CURSOR_MIDDLE,
+    CURSOR_SMOKE,
 }
 
 Skin_Element :: struct {
@@ -161,6 +162,7 @@ skin_element_names := [Skin_Element_Type]string {
     .SLIDER_START_CIRCLE         = "sliderstartcircle",
     .SLIDER_START_CIRCLE_OVERLAY = "sliderstartcircleoverlay",
     .CURSOR_MIDDLE        = "cursormiddle",
+    .CURSOR_SMOKE         = "cursor-smoke",
 }
 
 // note(isak): resolves a "skin:" texture expression suffix (e.g. "cursor", "sliderb") to its element

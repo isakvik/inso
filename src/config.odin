@@ -270,5 +270,7 @@ config_supply_default :: proc() -> (result: User_Configuration) {
     result.keys[.TOGGLE_MOUSE_KEYS] = .F10
     result.keys[.OFFSET_UP]         = .KP_PLUS
     result.keys[.OFFSET_DOWN]       = .KP_MINUS
+    result.keys[.SCREENSHOT]        = .F12
+    result.keys[.SMOKE]             = .C
     return
 }

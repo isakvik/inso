@@ -226,6 +226,7 @@ renderer_init :: proc() {
         queue.push(&window.pipelines, sg.make_pipeline(quad_pipeline_desc(.PREMULTIPLIED)))
         queue.push(&window.pipelines, sg.make_pipeline(quad_pipeline_desc(.PREMULTIPLIED_OVER)))
         queue.push(&window.pipelines, sg.make_pipeline(quad_pipeline_desc(.ADDITIVE_ALPHA)))
+        queue.push(&window.pipelines, sg.make_pipeline(quad_pipeline_desc(.ADDITIVE)))
     }
     {
         slider_shader, err := shader_init(slider_vs_path, slider_fs_path, context.temp_allocator)
@@ -263,6 +264,8 @@ renderer_init :: proc() {
     window.framebuffers[.SLIDERS] = fbo_init(1, 0, atlas_size, atlas_size, gl.R16F)
     window.slider_atlas.generation = 1
     window.framebuffers[.BACKBUFFER] = fbo_init(1, 1, i32(window.rect.w), i32(window.rect.h), gl.RGBA8)
+    window.framebuffers[.SMOKE] = fbo_init(1, 0, i32(window.rect.w), i32(window.rect.h), gl.RGBA8)
+    fbo_clear(&window.framebuffers[.SMOKE])
     
 
     window.quad_store = tbo_init(Quad, MAX_BATCH_VERTICES)

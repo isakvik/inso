@@ -614,7 +614,7 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
         results_screen_draw()
     }
     
-    if !lua_beatmap.hide_skin_cursor {
+    if !lua_beatmap.hide_skin_cursor && !smoke.screenshot_pending {
         cursor_layer := lua_beatmap.cursor_layer
         if cursor_layer == layer_id(.BACKGROUND) do cursor_layer = layer_id(.CURSOR)
         r_bind_layer_and_push_current_state_id(cursor_layer, transform = window.screenspace_transform)
@@ -666,6 +666,8 @@ osu_handle_mode_switch :: proc() {
 }
 
 playfield_draw :: proc(visible_hobjs: []Hitobject, map_time: f64) {
+    smoke_update_and_draw()
+
     for i in followpoint_first_active(&game.beatmap, map_time)..<len(game.beatmap.followpoint_connections) {
         conn := &game.beatmap.followpoint_connections[i]
         if conn.visible_start_time_ms > map_time do break
@@ -856,6 +858,11 @@ cursor_trail_add_smooth :: proc(trail: ^Cursor_Trail, pos: vec2, trail_width: f3
     }
 }
 
+input_event_time_s :: proc(event: Input_Event, now: f64) -> f64 {
+    elapsed_tsc := max(event.tsc - i64(_program_start_tsc), 0)
+    return min(tsc_to_s(u64(elapsed_tsc)), now)
+}
+
 // note(isak): parts drawn oldest-first behind the cursor. the smooth ribbon is additive, so its dense
 // overlaps sum into a glow rather than muddying; the unsmooth trail stays straight alpha.
 cursor_trail_draw :: proc(trail: ^Cursor_Trail, pos: vec2) {
@@ -867,8 +874,7 @@ cursor_trail_draw :: proc(trail: ^Cursor_Trail, pos: vec2) {
 
     for event in input.events {
         if event.kind != .CURSOR_MOVED do continue
-        elapsed_tsc := max(event.tsc - i64(_program_start_tsc), 0)
-        event_s := min(tsc_to_s(u64(elapsed_tsc)), now)
+        event_s := input_event_time_s(event, now)
         if smooth {
             cursor_trail_add_smooth(trail, event.cursor, size.x, event_s)
         } else {
@@ -995,6 +1001,8 @@ Rebindable_Input_Key :: enum {
     TOGGLE_MOUSE_KEYS,
     OFFSET_UP,
     OFFSET_DOWN,
+    SCREENSHOT,
+    SMOKE,
 }
 
 rebindable_input_key_names := [Rebindable_Input_Key]string {
@@ -1005,6 +1013,8 @@ rebindable_input_key_names := [Rebindable_Input_Key]string {
     .TOGGLE_MOUSE_KEYS = "Toggle mouse keys",
     .OFFSET_UP         = "Increase offset",
     .OFFSET_DOWN       = "Decrease offset",
+    .SCREENSHOT        = "Screenshot",
+    .SMOKE             = "Smoke",
 }
 
 

@@ -185,6 +185,8 @@ window_on_resize :: proc(new_w, new_h: i32) {
     game.playfield_dirty_transform = false
     
     fbo_reinit(&window.framebuffers[.BACKBUFFER], new_w, new_h)
+    fbo_reinit(&window.framebuffers[.SMOKE], new_w, new_h)
+    fbo_clear(&window.framebuffers[.SMOKE])
     slider_atlas_reset() // fixed-size atlas survives resize; reset just re-bakes at the new density
 
     if game.active_mapset != nil {
@@ -301,4 +303,8 @@ window_set_resizable :: proc(enabled: bool) {
 
 window_is_exclusive_fullscreen :: proc() -> bool {
     return window.focused && window.mode == .EXCLUSIVE_FULLSCREEN
+}
+
+window_wants_opaque :: proc() -> bool {
+    return window.transparent && !game.tournament_waiting_to_start
 }

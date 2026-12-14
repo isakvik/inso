@@ -45,10 +45,10 @@ ui_component_visible :: proc(c: UI_Component) -> bool {
     case .PLAYFIELD_BORDER: return game.mode == .EDITOR && game.user_config.playfield_border_opacity > 0
     case .TIMELINE:         return game.mode == .EDITOR
     case .EDITOR_LABEL:     return game.mode == .EDITOR
-    case .HIT_ERROR_BAR:    return game.mode == .PLAY
-    case .INPUT_DISPLAY:    return game.mode == .PLAY
-    case .ACCURACY_COUNTER: return game.mode == .PLAY && game.user_config.accuracy_display_size > 0
-    case .RESULTS_SCREEN:   return game.beatmap.score.completed
+    case .HIT_ERROR_BAR:    return game.mode == .PLAY && !smoke.screenshot_pending
+    case .INPUT_DISPLAY:    return game.mode == .PLAY && !smoke.screenshot_pending
+    case .ACCURACY_COUNTER: return game.mode == .PLAY && !smoke.screenshot_pending && game.user_config.accuracy_display_size > 0
+    case .RESULTS_SCREEN:   return game.beatmap.score.completed && !smoke.screenshot_pending
     case .REBIND_PROMPT:
         return game.input.rebinding_key != .NONE
     case .TOURNAMENT_WAITING_SCREEN: return game.tournament_waiting_to_start
@@ -56,7 +56,7 @@ ui_component_visible :: proc(c: UI_Component) -> bool {
         return game.tournament_client && !game.tournament_waiting_to_start &&
             game.beatmap_active && game.beatmap.music_time_ms < 0
     case .OFFSET_INDICATOR:
-        return game.universal_offset_changed_at_s > 0 && offset_indicator_opacity() > 0
+        return !smoke.screenshot_pending && game.universal_offset_changed_at_s > 0 && offset_indicator_opacity() > 0
     }
     return false
 }
@@ -481,6 +481,8 @@ results_screen_update :: proc() {
     game.beatmap.score.completed = true
     score_write_results_file()
     lua_beatmap_on_map_complete()
+    
+    if .INFINITE_SMOKE in game.mods do smoke.screenshot_pending = true
 }
 
 results_screen_draw :: proc() {

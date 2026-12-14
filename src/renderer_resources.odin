@@ -50,6 +50,7 @@ Builtin_Pipeline_Slot :: enum {
     QUAD_PREMULTIPLIED,
     QUAD_PREMULTIPLIED_OVER,
     QUAD_ADDITIVE,
+    QUAD_PREMULTIPLIED_ADDITIVE,
     SLIDER,
     TEXT,
     TEXT_PREMULTIPLIED,
@@ -73,6 +74,7 @@ Builtin_Framebuffer_Slot :: enum u32 {
     DEFAULT,
     SLIDERS,
     BACKBUFFER, // note(isak): full-frame capture target for [General] Backbuffer maps
+    SMOKE,
 }
 
 builtin_framebuffer :: proc(s: Builtin_Framebuffer_Slot) -> Framebuffer_ID { return Framebuffer_ID(s) }
@@ -145,6 +147,7 @@ Builtin_Texture_Slot :: enum u32 {
     FONT_ATLAS,
     SLIDER_FRAMEBUFFER,
     BACKBUFFER,
+    SMOKE,
 }
 
 
@@ -372,6 +375,7 @@ texture_slot_lookup_rebuild :: proc() {
     ids[Builtin_Texture_Slot.FONT_ATLAS] = window.font_atlas_texture.tex_id
     ids[Builtin_Texture_Slot.SLIDER_FRAMEBUFFER] = window.framebuffers[.SLIDERS].color_textures[0]
     ids[Builtin_Texture_Slot.BACKBUFFER] = window.framebuffers[.BACKBUFFER].color_textures[0]
+    ids[Builtin_Texture_Slot.SMOKE] = window.framebuffers[.SMOKE].color_textures[0]
 
     for skin_el in Skin_Element_Type {
         ids[num_elements] = window.skin_textures[skin_el].tex_id

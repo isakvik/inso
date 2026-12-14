@@ -295,9 +295,12 @@ main :: proc() {
             notify_draw_notifications(renderer)
 
             end_frame(renderer)
+            smoke_capture_completion_screenshot_if_pending()
 
             imgui.Render()
             imgui_gl3.RenderDrawData(imgui.GetDrawData())
+
+            screenshot_capture_if_requested()
         }
 
         {
@@ -400,8 +403,7 @@ begin_frame :: proc(renderer: ^Renderer) {
 end_frame :: proc(renderer: ^Renderer) {
     text_submit_geometry(renderer)
 
-    window_wants_opaque := !window.transparent || game.tournament_waiting_to_start
-    if window_wants_opaque && !window_is_exclusive_fullscreen() {
+    if !window_wants_opaque() && !window_is_exclusive_fullscreen() {
         // note(isak): windows window with transparency captures the alpha of the last drawn pixels and uses that for
         // the window's opacity value. when we don't want transparency, clear alpha of every pixel to 1.0.
         r_check_and_bind_layer(max(Layer))
@@ -945,6 +947,8 @@ process_builtin_shader_changes :: proc(watch: ^Directory_Watch) {
         pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.QUAD)], quad_pipeline_desc())
         pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.QUAD_PREMULTIPLIED)], quad_pipeline_desc(.PREMULTIPLIED))
         pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.QUAD_PREMULTIPLIED_OVER)], quad_pipeline_desc(.PREMULTIPLIED_OVER))
+        pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.QUAD_ADDITIVE)], quad_pipeline_desc(.ADDITIVE_ALPHA))
+        pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.QUAD_PREMULTIPLIED_ADDITIVE)], quad_pipeline_desc(.ADDITIVE))
         pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.SLIDER)], slider_pipeline_desc())
         pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.SLIDER_PRESENT)], slider_present_pipeline_desc())
         pipeline_reinit(&window.pipelines.data[builtin_pipeline_slot(.SLIDER_PRESENT_PREMULTIPLIED)], slider_present_pipeline_desc(.PREMULTIPLIED))

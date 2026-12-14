@@ -473,7 +473,8 @@ results_screen_update :: proc() {
     if game.mode != .PLAY || game.beatmap.score.completed do return
 
     last := beatmap_last_scoring_hitobject(&game.beatmap)
-    if last == nil || last.judgement_index <= 0 do return
+    if last == nil do return
+    if last.judgement_index <= 0 && game.beatmap.score.play_start_ms <= last.end_time_ms do return
     // note(isak): the play clock free-runs past the audio end (see beatmap_on_update), so this threshold
     // is always reachable even when the track is shorter than the last object plus the grace period
     if beatmap_music_time_ms(&game.beatmap) < last.end_time_ms + RESULTS_GRACE_PERIOD_MS do return
@@ -501,11 +502,23 @@ results_screen_draw :: proc() {
     center_x := window.rect.w / 2
     y := window.rect.h / 2 - to_ui_scale(130 * s)
 
+    first_hobj_ms := game.beatmap.hitobjects[0].start_time_ms if len(game.beatmap.hitobjects) > 0 else 0
+    started_midway := score.play_start_ms > first_hobj_ms
+
     map_name := fmt.tprintf("%s - %s [%s]",
         game.active_map.artist, game.active_map.title, game.active_map.difficulty_name)
+    map_name_y := y - (to_ui_scale(22 * s) if started_midway else 0)
     push_text(&window.renderer, map_name,
-        pos = {center_x, y}, size = to_ui_scale(20 * s),
+        pos = {center_x, map_name_y}, size = to_ui_scale(20 * s),
         color = {255, 255, 255, 180}, align_h = .Center, align_v = .Middle)
+
+    if started_midway {
+        total_ms := int(score.play_start_ms)
+        from_text := fmt.tprintf("from: %02d:%02d:%03d", total_ms / 60_000, total_ms / 1_000 % 60, total_ms % 1_000)
+        push_text(&window.renderer, from_text,
+            pos = {center_x, y}, size = to_ui_scale(14 * s),
+            color = {255, 255, 255, 120}, align_h = .Center, align_v = .Middle)
+    }
     y += to_ui_scale(60 * s)
 
     push_text(&window.renderer, fmt.tprintf("%.2f%%", score_accuracy(score) * 100),
@@ -532,7 +545,22 @@ results_screen_draw :: proc() {
         pos = {center_x, y}, size = to_ui_scale(18 * s),
         color = {255, 255, 255, 180}, align_h = .Center, align_v = .Middle)
 
-    push_text(&window.renderer, "score saved to scores/",
+    if game.mods != {} {
+        y += to_ui_scale(26 * s)
+        mods_str: strings.Builder
+        strings.builder_init(&mods_str, context.temp_allocator)
+        strings.write_string(&mods_str, "mods: ")
+        for mod in game.mods {
+            if strings.builder_len(mods_str) > 0 do strings.write_string(&mods_str, " ")
+            info := osu_mod_table[mod]
+            strings.write_string(&mods_str, string(info.short_name if info.short_name != nil else info.name))
+        }
+        push_text(&window.renderer, strings.to_string(mods_str),
+            pos = {center_x, y}, size = to_ui_scale(14 * s),
+            color = {255, 255, 255, 150}, align_h = .Center, align_v = .Middle)
+    }
+
+    push_text(&window.renderer, "saved to scores/",
         pos = {center_x, window.rect.h - to_ui_scale(64 * s)}, size = to_ui_scale(14 * s),
         color = {255, 255, 255, 120}, align_h = .Center, align_v = .Middle)
 }

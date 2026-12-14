@@ -395,6 +395,7 @@ begin_frame :: proc(renderer: ^Renderer) {
 
     imgui_gl3.NewFrame()
     imgui.NewFrame()
+    imgui.GetIO().MouseDrawCursor = window.cursor_hidden
     if app.ui_enabled {
         imgui_update()
     }
@@ -490,6 +491,7 @@ imgui_update :: proc() {
     if imgui.SmallButton("play") {
         game_switch_mode(.PLAY, beatmap_music_time_ms(&game.beatmap))
     }
+    imgui.SetItemTooltip("F5");
     if imgui.SmallButton("play from beginning") {
         game_switch_mode(.PLAY, game.beatmap.start_time_ms)
     }
@@ -500,6 +502,7 @@ imgui_update :: proc() {
         }
         game_switch_mode(.PLAY, seek_time)
     }
+    imgui.SetItemTooltip("Shift+F5");
     
     imgui.Separator()
     
@@ -507,6 +510,7 @@ imgui_update :: proc() {
     if imgui.SmallButton("open external##skin") {
         file_dialog_open_skin_folder()
     }
+    imgui.SetItemTooltip("Ctrl+O");
 
     if imgui.Button("x##cursor_reset") do game.user_config.cursor_size_multiplier = 1.0
     imgui.SameLine()
@@ -763,7 +767,6 @@ imgui_update :: proc() {
         imgui.SameLine()
         imgui.SliderFloat("Cursor sensitivity##mouse", &game.user_config.cursor_sensitivity, 0.1, 5.0)
         imgui.EndDisabled()
-        imgui.TextDisabled("(applies to relative mouse input in play, never to tablets)")
         
         imgui.Text("\nKey bindings (click to rebind)")
         if imgui.BeginTable("keybinds", 2, imgui.TableFlags_RowBg | imgui.TableFlags_SizingFixedFit) {

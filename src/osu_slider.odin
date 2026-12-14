@@ -86,7 +86,7 @@ slider_ball_angle_at :: proc(hobj: ^Hitobject, map_time: f64) -> f32 {
     return 0
 }
 
-slider_process :: proc(hobj: ^Hitobject, map_time: f64, play_input_steps: []Play_Input_Step) -> (expired: bool) {
+slider_process :: proc(hobj: ^Hitobject, map_time: f64, play_input_steps: []Osu_Input_Step) -> (expired: bool) {
     slider := &hobj.slider_state
 
     // note(isak): one-time head miss check once the miss window has passed without a click

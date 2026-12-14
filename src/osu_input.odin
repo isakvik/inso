@@ -5,7 +5,7 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 
-Play_Input_Step :: struct {
+Osu_Input_Step :: struct {
     time_ms:      f64,
     cursor_osupx: vec2,
     k1_down:      bool,
@@ -20,6 +20,7 @@ game_input_intent :: proc() -> Input_Intent {
         show_os_cursor     = game.mode == .EDITOR,
         block_hotkeys      = game.mode == .PLAY,
         enable_text_input  = game.mode == .EDITOR && app.ui_wants_text_input && game.input.rebinding_key == .NONE,
+        send_to_imgui      = game.mode == .EDITOR,
         cursor_sensitivity = game.user_config.cursor_sensitivity,
     }
 }
@@ -32,7 +33,7 @@ event_beatmap_time_ms :: proc(event_tsc: i64, map_time_now: f64) -> f64 {
     return map_time_now - age_ms * f64(game.time_rate)
 }
 
-build_play_input_steps :: proc(map_time_now: f64) -> []Play_Input_Step {
+build_play_input_steps :: proc(map_time_now: f64) -> []Osu_Input_Step {
     if game.mode != .PLAY || game.paused {
         return nil
     }
@@ -44,7 +45,7 @@ build_play_input_steps :: proc(map_time_now: f64) -> []Play_Input_Step {
     m1_held, m2_held := .LEFT in input.buttons_prev, .RIGHT in input.buttons_prev
     cursor_osupx := screenspace_to_playfield_osupx(input.cursor_prev)
 
-    steps := make([dynamic]Play_Input_Step, 0, len(input.events) * 2 + 1, context.temp_allocator)
+    steps := make([dynamic]Osu_Input_Step, 0, len(input.events) * 2 + 1, context.temp_allocator)
     has_last_time := false
     last_time_ms: f64
 
@@ -91,11 +92,11 @@ build_play_input_steps :: proc(map_time_now: f64) -> []Play_Input_Step {
 
         pre_time := event_time - 1e-4
         if !has_last_time || pre_time > last_time_ms {
-            append(&steps, Play_Input_Step{
+            append(&steps, Osu_Input_Step{
                 time_ms      = pre_time,
                 cursor_osupx = cursor_osupx,
-                k1_down      = k1_held || (mouse_keys && m1_held),
-                k2_down      = k2_held || (mouse_keys && m2_held),
+                k1_down      = controller_down(k1_held, m1_held, mouse_keys),
+                k2_down      = controller_down(k2_held, m2_held, mouse_keys),
             })
         }
 
@@ -105,24 +106,28 @@ build_play_input_steps :: proc(map_time_now: f64) -> []Play_Input_Step {
         has_last_time = true
         last_time_ms = event_time
 
-        append(&steps, Play_Input_Step{
+        append(&steps, Osu_Input_Step{
             time_ms      = event_time,
             cursor_osupx = cursor_osupx,
-            k1_down      = k1_held || (mouse_keys && m1_held),
-            k2_down      = k2_held || (mouse_keys && m2_held),
+            k1_down      = controller_down(k1_held, m1_held, mouse_keys),
+            k2_down      = controller_down(k2_held, m2_held, mouse_keys),
         })
+        
+        // todo(isak): build a saveable Osu_Replay_Event list here as well. it should take arbitrary key input;
+        // we already read events here
     }
 
-    append(&steps, Play_Input_Step{
+    append(&steps, Osu_Input_Step{
         time_ms      = map_time_now,
         cursor_osupx = screenspace_to_playfield_osupx(input.cursor),
-        k1_down      = k1_held || (mouse_keys && m1_held),
-        k2_down      = k2_held || (mouse_keys && m2_held),
+        k1_down      = controller_down(k1_held, m1_held, mouse_keys),
+        k2_down      = controller_down(k2_held, m2_held, mouse_keys),
     })
+    
     return steps[:]
 }
 
-// note(isak): judges every controller down-edge of this frame at its own timestamp, with the cursor where it was
+// note(isak): judges every key-down of this frame at the registered timestamp and cursor position
 process_hittesting_event_walk :: proc(visible_hobjs: []Hitobject, map_time_now: f64) {
     k1_code, k2_code := game.input.keys[.K1], game.input.keys[.K2]
     mouse_keys := game.input.mouse_keys_enabled
@@ -130,9 +135,6 @@ process_hittesting_event_walk :: proc(visible_hobjs: []Hitobject, map_time_now: 
     k1_held, k2_held := input.keys_prev[k1_code], input.keys_prev[k2_code]
     m1_held, m2_held := .LEFT in input.buttons_prev, .RIGHT in input.buttons_prev
 
-    controller_down :: proc(key_held, button_held, mouse_keys: bool) -> bool {
-        return key_held || (mouse_keys && button_held)
-    }
     k1_down_since_tsc, k2_down_since_tsc := min(i64), min(i64)
 
     for event in input.events {
@@ -162,9 +164,8 @@ process_hittesting_event_walk :: proc(visible_hobjs: []Hitobject, map_time_now: 
         if !k2_was_down && controller_down(k2_held, m2_held, mouse_keys) do k2_down_since_tsc = event.tsc
         if pressed_key == 0 do continue
 
-        // note(isak): lazer's rule against holding one key through sliders while tapping heads with the other.
-        // the other key only counts as held from before when it went down strictly earlier, so both keys
-        // landing together never lock
+        // note(isak): ported osu mechanic of disallowing one key to be used for activating paths
+        // when the other clicks the head
         other_was_down       := k2_was_down if pressed_key == 1 else k1_was_down
         other_down_since_tsc := k2_down_since_tsc if pressed_key == 1 else k1_down_since_tsc
         held_before_press    := other_was_down && other_down_since_tsc < event.tsc
@@ -175,37 +176,17 @@ process_hittesting_event_walk :: proc(visible_hobjs: []Hitobject, map_time_now: 
     }
 }
 
-// returns whether key_num (1 or 2) was freshly pressed this frame, applying mouse_keys exclusion
-controller_key_pressed :: proc(key_num: int) -> bool {
-    if key_num == 1 {
-        if game.input.mouse_keys_enabled {
-            return button_is_pressed(game.input.k1) && !button_is_down(game.input.m1) ||
-                   button_is_pressed(game.input.m1) && !button_is_down(game.input.k1)
-        }
-        return button_is_pressed(game.input.k1)
-    } else {
-        if game.input.mouse_keys_enabled {
-            return button_is_pressed(game.input.k2) && !button_is_down(game.input.m2) ||
-                   button_is_pressed(game.input.m2) && !button_is_down(game.input.k2)
-        }
-        return button_is_pressed(game.input.k2)
-    }
+controller_down :: proc(key_held, button_held, mouse_keys: bool) -> bool {
+    return key_held || (mouse_keys && button_held)
 }
 
-// returns whether key_num (1 or 2) is currently held
+// note(isak): returns whether key_num (1 or 2) is currently held
 controller_key_down :: proc(key_num: int) -> bool {
     if key_num == 1 {
         return button_is_down(game.input.k1) || button_is_down(game.input.m1)
     } else {
         return button_is_down(game.input.k2) || button_is_down(game.input.m2)
     }
-}
-
-// returns which key (1 or 2) was freshly pressed this frame, 0 if neither
-pressed_controller_key :: proc() -> int {
-    if controller_key_pressed(1) do return 1
-    if controller_key_pressed(2) do return 2
-    return 0
 }
 
 //////////////////////////////////////////////////////
@@ -315,8 +296,8 @@ handle_editor_input_events :: proc() {
     }
 
     if !app.ui_wants_keyboard {
-        ctrl  := key_mod_ctrl()
-        shift := key_mod_shift()
+        ctrl_down  := key_mod_ctrl()
+        shift_down := key_mod_shift()
 
         if key_is_pressed(.ESCAPE) || key_is_pressed(.SPACE) {
             if !audio.ready {
@@ -325,9 +306,9 @@ handle_editor_input_events :: proc() {
                 beatmap_pause(&game.beatmap, !game.paused)
             }
         }
-        if key_is_pressed(.F5) && !ctrl {
+        if key_is_pressed(.F5) && !ctrl_down {
             seek_time: f64
-            if shift && len(game.beatmap.hitobjects) > 0 {
+            if shift_down && len(game.beatmap.hitobjects) > 0 {
                 preempt_ms := game.beatmap.hitobjects[0].custom_preempt_ms
                 if preempt_ms == 0 {
                     preempt_ms = game.beatmap.preempt_ms
@@ -339,8 +320,8 @@ handle_editor_input_events :: proc() {
             }
             game_switch_mode(.PLAY, seek_time)
         }
-        if key_is_pressed(.R) && !ctrl {
-            beatmap_open(game.beatmap.map_reference, keep_position = true, reload_assets = !shift)
+        if key_is_pressed(.R) && !ctrl_down {
+            beatmap_open(game.beatmap.map_reference, keep_position = true, reload_assets = !shift_down)
         }
         
         if key_is_pressed(.HOME) {
@@ -356,7 +337,7 @@ handle_editor_input_events :: proc() {
             sound_set_speed(&game.beatmap.music, game.time_rate)
         }
         
-        if key_is_pressed(.Z) && !ctrl {
+        if key_is_pressed(.Z) && !ctrl_down {
             if len(game.beatmap.hitobjects) > 0 &&
                !f64_within(beatmap_music_time_ms(&game.beatmap), game.beatmap.hitobjects[0].start_time_ms, 3) {
                 editor_seek(&game.beatmap, game.beatmap.hitobjects[0].start_time_ms)
@@ -366,13 +347,13 @@ handle_editor_input_events :: proc() {
             }
         }
 
-        if ctrl {
+        if ctrl_down {
             if key_is_pressed(.LEFT)  do editor_seek_bookmark(&game.beatmap, -1)
             if key_is_pressed(.RIGHT) do editor_seek_bookmark(&game.beatmap, +1)
             if key_is_pressed(.O)     do file_dialog_open_osu()
             if key_is_pressed(.V)     do editor_seek_to_clipboard_timestamp(&game.beatmap)
             if key_is_pressed(.C) {
-                if shift {
+                if shift_down {
                     editor_copy_playhead_timestamp(&game.beatmap)
                 } else {
                     editor_copy_playhead_ms(&game.beatmap)

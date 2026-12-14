@@ -285,7 +285,7 @@ editor_auto_hit :: proc(visible_hobjs: []Hitobject, map_time: f64) {
     }
 }
 
-process_expiring_hitobjects :: proc(expiring_hitobjects: ^sb.Swap_Buffer(int), play_input_steps: []Play_Input_Step) {
+process_expiring_hitobjects :: proc(expiring_hitobjects: ^sb.Swap_Buffer(int), play_input_steps: []Osu_Input_Step) {
     map_time := beatmap_music_time_ms(&game.beatmap)
 
     for hobj_index in expiring_hitobjects.current {

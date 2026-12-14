@@ -18,20 +18,21 @@ Osu_Mod :: enum {
 Osu_Mods :: distinct bit_set[Osu_Mod]
 
 Osu_Mod_Info :: struct {
-    name: cstring,
+    name:       cstring,
+    short_name: cstring,
     apply_to_map: proc(),
     apply_to_graphics: proc(),
 }
 
 osu_mod_table := [Osu_Mod]Osu_Mod_Info {
-    .EASY        = { name = "Easy",        apply_to_map = easy_apply_to_map },
-    .HALF_TIME   = { name = "Half time" },
-    .HIDDEN      = { name = "Hidden",      apply_to_graphics = hidden_apply_to_graphics },
-    .HARD_ROCK   = { name = "Hard rock",   apply_to_map = hard_rock_apply_to_map },
-    .DOUBLE_TIME = { name = "Double time" },
-    .FLASHLIGHT  = { name = "Flashlight",  apply_to_graphics = flashlight_reset },
+    .EASY        = { name = "Easy",             short_name = "EZ", apply_to_map = easy_apply_to_map },
+    .HALF_TIME   = { name = "Half time",        short_name = "HT" },
+    .HIDDEN      = { name = "Hidden",           short_name = "HD", apply_to_graphics = hidden_apply_to_graphics },
+    .HARD_ROCK   = { name = "Hard rock",        short_name = "HR", apply_to_map = hard_rock_apply_to_map },
+    .DOUBLE_TIME = { name = "Double time",      short_name = "DT" },
+    .FLASHLIGHT  = { name = "Flashlight",       short_name = "FL", apply_to_graphics = flashlight_reset },
 
-    .DIFFICULTY_ADJUST = { name = "Difficulty adjust", apply_to_map = difficulty_adjust_apply_to_map },
+    .DIFFICULTY_ADJUST = { name = "Difficulty adjust", short_name = "DA", apply_to_map = difficulty_adjust_apply_to_map },
     .PRACTICE          = { name = "Practice" },
     .INFINITE_SMOKE    = { name = "Infinite smoke" },
 }

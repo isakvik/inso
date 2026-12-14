@@ -291,10 +291,10 @@ luaapi_controller_is_down :: proc "c" (L: ^lua.State) -> i32 {
     key_name := lua.L_checkstring(L, 1)
     result: bool
     switch key_name {
-    case "k1": result = button_is_down(game.input.k1)
-    case "k2": result = button_is_down(game.input.k2)
-    case "m1": result = button_is_down(game.input.m1)
-    case "m2": result = button_is_down(game.input.m2)
+    case "k1": result = game.input.k1.is_down
+    case "k2": result = game.input.k2.is_down
+    case "m1": result = game.input.m1.is_down
+    case "m2": result = game.input.m2.is_down
     }
     lua.pushboolean(L, b32(result))
     return 1
@@ -304,10 +304,10 @@ luaapi_controller_is_up :: proc "c" (L: ^lua.State) -> i32 {
     key_name := lua.L_checkstring(L, 1)
     result: bool
     switch key_name {
-    case "k1": result = !button_is_down(game.input.k1)
-    case "k2": result = !button_is_down(game.input.k2)
-    case "m1": result = !button_is_down(game.input.m1)
-    case "m2": result = !button_is_down(game.input.m2)
+    case "k1": result = !game.input.k1.is_down
+    case "k2": result = !game.input.k2.is_down
+    case "m1": result = !game.input.m1.is_down
+    case "m2": result = !game.input.m2.is_down
     }
     lua.pushboolean(L, b32(result))
     return 1

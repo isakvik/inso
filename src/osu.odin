@@ -405,7 +405,8 @@ Score_State :: struct {
     hit_counts: [Judgement_Type]int,
     combo: int,
     max_combo: int,
-    completed: bool, // note(isak): set once when the last scoring object is judged; gates the results screen, file save and on_map_complete
+    completed:      bool, // note(isak): set once when the last scoring object is judged; gates the results screen, file save and on_map_complete
+    play_start_ms:  f64,  // note(isak): music time when this play session began; set on mode switch to PLAY, before mode_seek_time_on_switch can be overwritten on exit
 
     // note(isak): accumulated in judgement_new so stat queries stay O(1) on marathon maps
     hit_errors: struct {
@@ -647,6 +648,9 @@ osu_handle_mode_switch :: proc() {
         beatmap_open(game.beatmap.map_reference)
 
         seek_time := game.mode_seek_time_on_switch // master-clock time
+        if target == .PLAY {
+            game.beatmap.score.play_start_ms = seek_time
+        }
         if beatmap_game_time_to_music_time(&game.beatmap, seek_time) >= 0 {
             beatmap_seek(&game.beatmap, seek_time)
         } else {

@@ -14,8 +14,6 @@ Mouse_Button :: enum {
 
 Mouse_Buttons :: bit_set[Mouse_Button]
 
-// note(isak): pressed/released are this frame's edges, so a tap that starts and ends inside one frame
-// still reads as pressed and released even though is_down is false on both sides of it
 Button_State :: struct {
     is_down, pressed, released: bool,
 }
@@ -24,7 +22,7 @@ Keyboard_State :: #sparse [sdl.Scancode]bool
 
 Cursor_Ownership :: enum {
     FOLLOW_OS,
-    CAPTURED,
+    CAPTURED, // note(isak): raw delta input. enables SDL3 relative input mode, cursor hidden
 }
 
 Input_Event_Kind :: enum u8 {
@@ -50,6 +48,7 @@ Input_Intent :: struct {
     show_os_cursor:     bool,
     block_hotkeys:      bool,
     enable_text_input:  bool,
+    send_to_imgui:      bool,
     cursor_sensitivity: f32,
 }
 
@@ -64,7 +63,7 @@ Capture_Blocker :: enum {
     CAPTURE_FAILED,
 }
 
-// note(isak): displayed with imgui, commented out
+// note(isak): imgui debug text, commented out for now
 capture_blocker_names := [Capture_Blocker]string {
     .NONE                  = "captured",
     .NOT_REQUESTED         = "following os (not requested)",
@@ -94,39 +93,39 @@ input: struct {
 }
 
 
-key_is_down :: proc "c" (code: sdl.Scancode) -> bool {
+key_is_down :: proc(code: sdl.Scancode) -> bool {
     return input.keys[code]
 }
 
-key_is_pressed :: proc "c" (code: sdl.Scancode) -> bool {
+key_is_pressed :: proc(code: sdl.Scancode) -> bool {
     return input.keys_pressed[code]
 }
 
-key_is_released :: proc "c" (code: sdl.Scancode) -> bool {
+key_is_released :: proc(code: sdl.Scancode) -> bool {
     return input.keys_released[code]
 }
 
-key_mod_ctrl :: proc "c" () -> bool {
+key_mod_ctrl :: proc() -> bool {
     return input.keys[.LCTRL] || input.keys[.RCTRL]
 }
 
-key_mod_shift :: proc "c" () -> bool {
+key_mod_shift :: proc() -> bool {
     return input.keys[.LSHIFT] || input.keys[.RSHIFT]
 }
 
-key_mod_alt :: proc "c" () -> bool {
+key_mod_alt :: proc() -> bool {
     return input.keys[.LALT] || input.keys[.RALT]
 }
 
-key_mod_super :: proc "c" () -> bool {
+key_mod_super :: proc() -> bool {
     return input.keys[.LGUI] || input.keys[.RGUI]
 }
 
-key_state :: proc "c" (code: sdl.Scancode) -> Button_State {
+key_state :: proc(code: sdl.Scancode) -> Button_State {
     return { is_down = input.keys[code], pressed = input.keys_pressed[code], released = input.keys_released[code] }
 }
 
-mouse_button_state :: proc "c" (button: Mouse_Button) -> Button_State {
+mouse_button_state :: proc(button: Mouse_Button) -> Button_State {
     return {
         is_down  = button in input.buttons,
         pressed  = button in input.buttons_pressed,
@@ -134,16 +133,8 @@ mouse_button_state :: proc "c" (button: Mouse_Button) -> Button_State {
     }
 }
 
-button_is_down :: proc "c" (button: Button_State) -> bool {
+button_is_down :: proc(button: Button_State) -> bool {
     return button.is_down
-}
-
-button_is_pressed :: proc "c" (button: Button_State) -> bool {
-    return button.pressed
-}
-
-button_is_released :: proc "c" (button: Button_State) -> bool {
-    return button.released
 }
 
 input_press_position :: proc(button: Mouse_Button) -> (position: vec2, pressed: bool) {
@@ -204,7 +195,6 @@ Input_Sample :: struct {
 input_platform: struct {
     samples:                [dynamic]Input_Sample,
     raw_input_thread_started: bool,
-    x11_pointer_kind_hook_installed: bool,
     hotkeys_blocked:        bool,
     confine_wanted:         bool,
     mouse_grabbed:          bool,
@@ -218,6 +208,7 @@ input_platform: struct {
     global_cursor_known:    bool,
     swallowed_keys:         Keyboard_State,
     text_input_active:      bool,
+    imgui_active:           bool,
     cursor_sensitivity:     f32,
     clock_anchor_ns:        i64,
     clock_anchor_tsc:       i64,
@@ -239,7 +230,7 @@ input_init :: proc() {
         input_platform.raw_input_thread_started = raw_input_thread_start()
         when ODIN_OS == .Linux {
             if sdl.GetCurrentVideoDriver() == "x11" {
-                input_platform.x11_pointer_kind_hook_installed = x11_install_pointer_kind_hook()
+                x11_install_pointer_kind_hook()
             }
         }
     }
@@ -252,7 +243,10 @@ input_raw_thread_is_active :: proc() -> bool {
 // note(isak): whichever source can tell a mouse from an absolute device decides which kind moved last.
 // sdl's own mouse motion only stands in when there's none
 input_platform_tracks_pointer_kind :: proc() -> bool {
-    return input_raw_thread_is_active() || input_platform.x11_pointer_kind_hook_installed
+    when ODIN_OS == .Linux {
+        return input_raw_thread_is_active() || x11_input.xi_opcode != 0
+    }
+    return input_raw_thread_is_active()
 }
 
 input_motion_from_absolute_pointer :: proc(mouse: sdl.MouseID) -> bool {
@@ -267,7 +261,7 @@ input_mouse_from_raw_thread :: proc() -> bool {
     return input.ownership == .CAPTURED && input_raw_thread_is_active()
 }
 
-input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
+input_pump :: proc(intent: Input_Intent) -> (running: bool) {
     input.cursor_prev = input.cursor
     input.buttons_prev = input.buttons
     input.buttons_pressed = {}
@@ -285,25 +279,26 @@ input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
     input_platform.frame_relative_activity_tsc = 0
     input_platform.frame_pen_events = 0
 
-    keep_running = true
+    running = true
     event: sdl.Event
     for sdl.PollEvent(&event) {
-        if !input_collect_sdl_event(&event) do keep_running = false
+        if !input_collect_sdl_event(&event) do running = false
     }
 
+    // note(isak): raw input events come with real timestamps on windows, but linux only has input pump time
     input_collect_raw_thread_events()
     input_update_absolute_device_active()
 
-    // note(isak): the os cursor is the truth while following it. events describe where it went during the
-    // frame, the poll makes sure the frame ends where it actually is, whatever device moved it. pen events
-    // are the exception, see input_place_os_cursor_on_pen
     if input.ownership == .FOLLOW_OS && input_platform.global_cursor_known && input_platform.frame_pen_events == 0 {
         append(&input_platform.samples, Input_Sample{
             tsc = i64(current_time_tsc()), kind = .ABSOLUTE_POSITION, value = input_global_cursor_in_window(),
         })
     }
-
-    slice.stable_sort_by(input_platform.samples[:], proc(a, b: Input_Sample) -> bool { return a.tsc < b.tsc })
+    
+    when ODIN_OS == .Windows {
+        // note(isak): raw input events on windows collect in a different source, so to merge them we need a sort here
+        slice.stable_sort_by(input_platform.samples[:], proc(a, b: Input_Sample) -> bool { return a.tsc < b.tsc })
+    }
     input_resolve_samples()
 
     if window.mouse_needs_restore {
@@ -314,13 +309,26 @@ input_pump :: proc(intent: Input_Intent) -> (keep_running: bool) {
     }
 
     input_apply_ownership(intent.capture_cursor)
-    input_place_os_cursor_on_pen()
+    when ODIN_OS == .Windows {
+        // note(isak): sdl captures WM_POINTER messages, which stops windows from considering it as mouse input. 
+        // we just warp the cursor to the os position, same as lazer
+        if input_platform.frame_pen_events != 0 && input.ownership == .FOLLOW_OS {
+            sdl.WarpMouseInWindow(window.handle, input.cursor.x, input.cursor.y)
+        }
+    }
     input_apply_mouse_grab(intent.confine_cursor || input_mouse_from_raw_thread())
     input_apply_os_cursor(intent.show_os_cursor)
     input_apply_hotkey_blocking(intent.block_hotkeys)
     input_apply_text_input(intent.enable_text_input)
 
-    input_feed_imgui()
+    if intent.send_to_imgui {
+        input_send_to_imgui()
+    } else if input_platform.imgui_active {
+        io := imgui.GetIO()
+        imgui.IO_ClearInputKeys(io)
+        imgui.IO_ClearInputMouse(io)
+    }
+    input_platform.imgui_active = intent.send_to_imgui
     return
 }
 
@@ -360,7 +368,7 @@ input_collect_raw_thread_events :: proc() {
 
 // note(isak): imgui replays the resolved stream, so it sees every click and keystroke in order from every
 // device, including ones sdl never reports
-input_feed_imgui :: proc() {
+input_send_to_imgui :: proc() {
     io := imgui.GetIO()
     lctrl, rctrl   := input.keys_prev[.LCTRL],  input.keys_prev[.RCTRL]
     lshift, rshift := input.keys_prev[.LSHIFT], input.keys_prev[.RSHIFT]
@@ -375,7 +383,7 @@ input_feed_imgui :: proc() {
         #partial switch event.kind {
         case .BUTTON:
             imgui.IO_AddMousePosEvent(io, event.cursor.x, event.cursor.y)
-            imgui.IO_AddMouseButtonEvent(io, imgui_mouse_button(event.button), event.down)
+            imgui.IO_AddMouseButtonEvent(io, i32(event.button), event.down)
         case .KEY:
             if key := sdl_scancode_to_imgui(event.scancode); key != .None {
                 imgui.IO_AddKeyEvent(io, key, event.down)
@@ -432,19 +440,19 @@ sdl_timestamp_to_tsc :: proc(timestamp_ns: u64) -> i64 {
     return input_platform.clock_anchor_tsc + i64(i128(elapsed_ns) * i128(_rdtsc_frequency) / 1_000_000_000)
 }
 
-// note(isak): linux stamps sdl events with the pump time, like lazer. sdl's x11 stamps keys and buttons with
-// pump time anyway and relative motion with the server's ms clock read as ns, and its wayland stamps drift
-// (offset fixed at the first event, only ever lowered, MONOTONIC against MONOTONIC_RAW). sdl's queue is in
-// arrival order, and equal stamps keep that order through the stable sort
 input_sdl_event_tsc :: proc(event: ^sdl.Event) -> i64 {
     when ODIN_OS == .Windows {
         return sdl_timestamp_to_tsc(event.common.timestamp)
     } else {
+        // note(isak): linux stamps sdl events with the pump time, like lazer. sdl's x11 stamps keys and buttons with
+        // pump time anyway and relative motion with the server's ms clock read as ns, and its wayland stamps drift
+        // (offset fixed at the first event, only ever lowered, MONOTONIC against MONOTONIC_RAW).
+        // sdl's queue is in arrival order already
         return input_platform.clock_anchor_tsc
     }
 }
 
-input_collect_sdl_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
+input_collect_sdl_event :: proc(event: ^sdl.Event) -> (running: bool) {
     io := imgui.GetIO()
     tsc := input_sdl_event_tsc(event)
     samples := &input_platform.samples
@@ -687,18 +695,8 @@ input_apply_ownership :: proc(capture_wanted: bool) {
     }
 }
 
-// note(isak): sdl answers a pen's WM_POINTER messages itself, which stops windows from promoting them to mouse
-// input. over our window the os cursor then stays where the pen came in, with whatever shape it had there.
-// placing it on the pen keeps it where the pen is (lazer does the same)
-input_place_os_cursor_on_pen :: proc() {
-    when ODIN_OS == .Windows {
-        if input_platform.frame_pen_events == 0 || input.ownership != .FOLLOW_OS do return
-        sdl.WarpMouseInWindow(window.handle, input.cursor.x, input.cursor.y)
-    }
-}
-
 // note(isak): windows can't use sdl's relative mode: every toggle tears down and rebuilds sdl's raw thread
-// synchronously on the main thread
+// synchronously on the main thread and causes a spike on mouse exit/reenter, which is annoying
 input_capture_begin :: proc() -> bool {
     if input_platform.raw_input_thread_started do return raw_input_thread_registered()
     return sdl.SetWindowRelativeMouseMode(window.handle, true)
@@ -766,13 +764,4 @@ sdl_mouse_button :: proc(button: u8) -> (Mouse_Button, bool) {
     case sdl.BUTTON_MIDDLE: return .MIDDLE, true
     }
     return {}, false
-}
-
-imgui_mouse_button :: proc(button: Mouse_Button) -> i32 {
-    switch button {
-    case .LEFT:   return 0
-    case .RIGHT:  return 1
-    case .MIDDLE: return 2
-    }
-    return 0
 }

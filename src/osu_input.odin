@@ -321,7 +321,7 @@ handle_editor_input_events :: proc() {
             game_switch_mode(.PLAY, seek_time)
         }
         if key_is_pressed(.R) && !ctrl_down {
-            beatmap_open(game.beatmap.map_reference, keep_position = true, reload_assets = !shift_down)
+            beatmap_open(game.beatmap.map_reference, keep_position = true, reload_assets = shift_down)
         }
         
         if key_is_pressed(.HOME) {

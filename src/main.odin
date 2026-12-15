@@ -486,6 +486,7 @@ imgui_update :: proc() {
     if imgui.SmallButton("open external") {
         file_dialog_open_osu()
     }
+    imgui.SetItemTooltip("Ctrl+O");
     imgui.Separator()
 
     if imgui.SmallButton("play") {
@@ -510,7 +511,6 @@ imgui_update :: proc() {
     if imgui.SmallButton("open external##skin") {
         file_dialog_open_skin_folder()
     }
-    imgui.SetItemTooltip("Ctrl+O");
 
     if imgui.Button("x##cursor_reset") do game.user_config.cursor_size_multiplier = 1.0
     imgui.SameLine()

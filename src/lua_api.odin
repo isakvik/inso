@@ -606,6 +606,9 @@ luaapi_hitobject_instance_funcs := []Lua_Function {
   { "set_ar", luaapi_hitobject_set_ar,
     "self hitobject:set_ar( float ar )",
     "overrides the object's approach rate (converted to a preempt time)." },
+  { "set_approach_animation", luaapi_hitobject_set_approach_animation,
+    "self hitobject:set_approach_animation( Animation animation )",
+    "replaces the default approach circle's animation, which scales it from 4 to 1 over the preempt. NORMALIZED times span the preempt. takes effect when the object's graphics spawn, so set it from on_init. does nothing if the object has custom elements for Phase.PREEMPT." },
   { "get_od", luaapi_hitobject_get_od,
     "float hitobject:get_od( void )",
     "the object's overall difficulty, derived from its ok hit window." },
@@ -1110,6 +1113,15 @@ luaapi_hitobject_set_ar :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         context = lua_scripts.odin_context
         hitobject_set_preempt(hobj, convert_approach_rate_to_preempt_ms(f64(lua_number(L, 2))))
+        return 0
+    })
+}
+
+luaapi_hitobject_set_approach_animation :: proc "c" (L: ^lua.State) -> (result: i32) {
+    return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
+        context = lua_scripts.odin_context
+        handle := cast(^Script_Animation_List)lua.L_checkudata(L, 2, lua_classes[.ANIMATION].name)
+        hobj.custom_approach_animation = handle.id
         return 0
     })
 }

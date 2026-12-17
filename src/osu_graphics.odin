@@ -337,6 +337,10 @@ hitobject_create_phase_drawables :: proc(hobj: ^Hitobject, phase: Hitobject_Phas
             if el_type != .APPROACH_CIRCLE do drawable_flags |= {.HITOBJECT_DIM}
             else do drawable_color = with_alpha(drawable_color, 0.9) // note(isak): osu's approach circle alpha multiplier
 
+            animation_override: Animation_List_ID
+            if hidden do animation_override = game.beatmap.hidden_fade_list
+            else if el_type == .APPROACH_CIRCLE do animation_override = hobj.custom_approach_animation
+
             end_ms := hobj.start_time_ms + (hitobject_timing_windows(hobj).ok if el_type != .APPROACH_CIRCLE else 0)
             handle_index := 0 if overlay_above_digits && i == 0 else num_digits + i
             hobj.gfx_handles[handle_index] = drawable_new(Drawable{
@@ -350,7 +354,7 @@ hitobject_create_phase_drawables :: proc(hobj: ^Hitobject, phase: Hitobject_Phas
                 start_time_ms  = hobj.start_time_ms - preempt,
                 end_time_ms    = end_ms,
                 hobj_index     = hobj.index + 1,
-                animation_list = game.beatmap.hidden_fade_list if hidden else 0,
+                animation_list = animation_override,
             })
         }
     }

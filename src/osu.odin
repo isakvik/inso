@@ -199,6 +199,7 @@ Hitobject :: struct {
     phase: Hitobject_Phase,
     notelock_shake_at_ms: f64,
     custom_preempt_ms: f64, // note(isak): per-object approach time override. 0 = use global
+    custom_approach_animation: Animation_List_ID, // note(isak): per-object approach circle animation override. 0 = use the element's
     custom_radius_osupx: f32, // note(isak): per-object circle size override. 0 = use global
     custom_timing_windows: Timing_Window, // per-object hit window override. miss == 0 = use global
     custom_elements: [Hitobject_Phase][]Element_ID,

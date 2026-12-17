@@ -28,11 +28,13 @@ You can open maps/skins with the "open external" button under each dropdown. Ctr
 
 The intended workflow for mappers is to create your maps using stable, open your map using "open external", and add an .inso file/scripts/shaders to the map folder. Updates to any relevant file/asset while the map is open will reload the map, and you should see the changes applied at once.
 
+You can also write your own custom mods by adding Lua files to the mods/ folder. They use the same API as map scripts, and several can be enabled at once (on maps without custom scripts of their own). Editing one while it's enabled reloads it. Check the [Custom mod guide](https://inso.minusgn.no/docs/lua-guide/#custom-mods) for more information.
+
 inso command line flags:
 
 | flag | effect |
 |---|---|
-| `--tournament [path]` | tournament client mode; optional map / song folder path |
+| `--tournament <path>` | tournament client mode with the map / song folder at the path |
 | `--gen-lua-docs` | regenerates the lua docs and exits |
 | `--disable-raw-input` | disables raw input (NVIDIA Nsight may crash with it enabled) |
 

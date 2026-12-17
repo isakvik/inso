@@ -94,19 +94,6 @@ Beatmap :: struct {
     hidden_fade_list: Animation_List_ID,
 }
 
-BEATMAP_LEAD_IN_MIN_MS :: 1000.0
-BEATMAP_LEAD_IN_MAX_MS :: 1800.0
-
-// note(isak): lead-in time before the first object. one second minimum, stretching toward 1.8s
-// when the approach circle needs longer to arrive than that
-beatmap_lead_in_ms :: proc(beatmap: ^Beatmap) -> f64 {
-    first_preempt := beatmap.preempt_ms
-    if len(beatmap.hitobjects) > 0 {
-        first_preempt = hitobject_preempt_ms(&beatmap.hitobjects[0])
-    }
-    return clamp(first_preempt, BEATMAP_LEAD_IN_MIN_MS, BEATMAP_LEAD_IN_MAX_MS)
-}
-
 beatmap_on_init :: proc(map_reference: Map_Reference, beatmap: ^Beatmap, kept_music: Sound = {}) {
     beatmap^ = { map_reference = map_reference }
     _beatmap_allocate_internals(beatmap, kept_music)
@@ -163,11 +150,9 @@ beatmap_on_init :: proc(map_reference: Map_Reference, beatmap: ^Beatmap, kept_mu
     beatmap.bg_handle = create_bg_drawable(game.active_map.bg_filename, game.active_inso_map.bg_pipeline_name)
     bg_dim_apply(game.user_config.bg_dim)
 
-    if lua_cares_about_event(.ON_INIT) {
-        lua_beatmap.in_init = true
-        lua_call_beatmap_func(lua_beatmap_event_names[.ON_INIT])
-        lua_beatmap.in_init = false
-    }
+    lua_load_scripts_for_active_map()
+    time_rate_recompute()
+    lua_beatmap_on_init()
 
     beatmap.followpoint_connections = make([dynamic]Followpoint_Connection, 0, len(beatmap.hitobjects), memory.allocators[.MAP_DATA])
     build_followpoint_connections(beatmap)
@@ -197,13 +182,12 @@ beatmap_on_update :: proc(beatmap: ^Beatmap) {
 
     case .WALL:
         // note(isak): incompatible with pausing and time rate handling (good enough for YEAST)
-        was_lead_in := beatmap.music_time_ms < 0
         beatmap.music_time_ms = beatmap.wall_anchor_music_time_ms +
             tsc_to_ms(u64(game.frame_clock_tsc - beatmap.wall_anchor_tsc))
 
-        if was_lead_in && beatmap.music_time_ms >= 0 {
+        if beatmap.music_time_ms >= -audio.output_latency_ms && sound_is_paused(&beatmap.music) {
+            sound_set_audible_position_ms(&beatmap.music, beatmap.music_time_ms, f64(game.time_rate))
             sound_resume(&beatmap.music)
-            sound_set_position_ms(&beatmap.music, beatmap.music_time_ms)
         }
         tournament_audio_servo(beatmap)
     }
@@ -232,48 +216,6 @@ beatmap_on_update :: proc(beatmap: ^Beatmap) {
     }
 }
 
-// note(isak): steps the fixed-rate simulation clock up to the current music time, dispatching on_fixed_update and
-// draining scheduled events on each whole tick rather than once per render frame
-beatmap_advance_fixed_clock :: proc(beatmap: ^Beatmap) {
-    dt := beatmap.fixed_update_dt_ms
-    if dt <= 0 do return
-
-    render_music_time_ms := beatmap.music_time_ms
-    
-    target_ms := beatmap_music_time_ms(beatmap)
-    cares := lua_cares_about_event(.ON_FIXED_UPDATE)
-    if !cares && len(lua_beatmap.scheduled_events) == 0 {
-        beatmap.last_fixed_tick_ms = max(beatmap.last_fixed_tick_ms, target_ms)
-        return
-    }
-    
-    defer beatmap.music_time_ms = render_music_time_ms
-
-    offset_ms := f64(game.user_config.universal_offset_ms)
-    // note(isak): guard against freezing
-    remaining_ticks := 1 << 16
-    for beatmap.last_fixed_tick_ms + dt <= target_ms {
-        beatmap.last_fixed_tick_ms += dt
-
-        // note(isak): we overwrite music time for any lua side calls that read it
-        beatmap.music_time_ms = beatmap.last_fixed_tick_ms - offset_ms
-        lua_drain_scheduled_events(beatmap.last_fixed_tick_ms)
-        if cares do lua_beatmap_on_fixed_update(beatmap.last_fixed_tick_ms)
-
-        remaining_ticks -= 1
-        if remaining_ticks == 0 {
-            beatmap.last_fixed_tick_ms = target_ms
-            break
-        }
-    }
-}
-
-beatmap_rewind_timeline :: proc(beatmap: ^Beatmap) {
-    now_ms := beatmap_music_time_ms(beatmap)
-    lua_rearm_scheduled_events(now_ms)
-    beatmap.last_fixed_tick_ms = now_ms
-}
-
 // note(isak): beatmap_open owns the lifetime of the music stream so we don't need to reload assets on reopen
 beatmap_on_destroy :: proc(beatmap: ^Beatmap) {
     lua_cleanup()
@@ -291,8 +233,70 @@ beatmap_on_destroy :: proc(beatmap: ^Beatmap) {
     queue.destroy(&beatmap.judgements)
 }
 
+
+beatmap_has_script :: proc() -> bool {
+    return game.active_inso_map.lua_entry_point != ""
+}
+
+BEATMAP_LEAD_IN_MIN_MS :: 1000.0
+BEATMAP_LEAD_IN_MAX_MS :: 1800.0
+
+// note(isak): lead-in time before the first object. one second minimum, stretching toward 1.8s
+// when the approach circle needs longer to arrive than that
+beatmap_lead_in_ms :: proc(beatmap: ^Beatmap) -> f64 {
+    first_preempt := beatmap.preempt_ms
+    if len(beatmap.hitobjects) > 0 {
+        first_preempt = hitobject_preempt_ms(&beatmap.hitobjects[0])
+    }
+    return clamp(first_preempt, BEATMAP_LEAD_IN_MIN_MS, BEATMAP_LEAD_IN_MAX_MS)
+}
+
+// note(isak): steps the fixed-rate simulation clock up to the current music time, dispatching on_fixed_update and
+// draining scheduled events on each whole tick rather than once per render frame
+beatmap_advance_fixed_clock :: proc(beatmap: ^Beatmap) {
+    dt := beatmap.fixed_update_dt_ms
+    if dt <= 0 do return
+
+    render_music_time_ms := beatmap.music_time_ms
+    
+    target_ms := beatmap_music_time_ms(beatmap)
+    defer beatmap.music_time_ms = render_music_time_ms
+
+    // note(isak): guard against freezing
+    remaining_ticks := 1 << 16
+    for beatmap.last_fixed_tick_ms + dt <= target_ms {
+        beatmap.last_fixed_tick_ms += dt
+
+        // note(isak): we overwrite music time for any lua side calls that read it
+        beatmap.music_time_ms = beatmap_game_time_to_music_time(beatmap, beatmap.last_fixed_tick_ms)
+        lua_drain_scheduled_events(beatmap.last_fixed_tick_ms)
+        lua_beatmap_on_fixed_update(beatmap.last_fixed_tick_ms)
+
+        remaining_ticks -= 1
+        if remaining_ticks == 0 {
+            beatmap.last_fixed_tick_ms = target_ms
+            break
+        }
+    }
+}
+
+beatmap_rewind_timeline :: proc(beatmap: ^Beatmap) {
+    now_ms := beatmap_music_time_ms(beatmap)
+    lua_rearm_scheduled_events(now_ms)
+    beatmap.last_fixed_tick_ms = now_ms
+}
+
+BEATMAP_RELOAD_SETTLE_DELAY_S :: 0.25
+
+// note(isak): for settings that only apply on a reload. asking again pushes it back, so dragging a slider
+// reloads once at the end instead of every frame
+beatmap_request_reload :: proc() {
+    game.beatmap_reload_deadline_s = time_s_since_beginning_of_program() + BEATMAP_RELOAD_SETTLE_DELAY_S
+}
+
 beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_assets: bool = false) {
     ref, keep_position := ref, keep_position
+    game.beatmap_reload_deadline_s = 0
     load_start := time_s_since_beginning_of_program()
     smoke_clear()
 
@@ -378,8 +382,8 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
     }
 
     window.transparent = false
+    game.hotkey_time_rate = 1
     beatmap_on_init(ref, &game.beatmap, music)
-    sound_set_speed(&game.beatmap.music, game.time_rate)
     game.beatmap_active = true
 
     notify_info("%sloaded beatmap in %.3vs", "re" if fast_reload_path else "", 
@@ -414,6 +418,7 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
 _beatmap_allocate_internals :: proc(beatmap: ^Beatmap, kept_music: Sound = {}) {
     if kept_music.handle != 0 {
         beatmap.music = kept_music
+        sound_set_rate_trim(&beatmap.music, 0)
         sound_pause(&beatmap.music)
         sound_set_position_ms(&beatmap.music, 0)
     } else {
@@ -426,10 +431,6 @@ _beatmap_allocate_internals :: proc(beatmap: ^Beatmap, kept_music: Sound = {}) {
         }
     }
 
-    if game.active_inso_map.lua_entry_point != "" {
-        lua_create_beatmap_script_context(game.active_inso_map.lua_entry_point)
-    }
-    
     beatmap.next_drawable_id = 1
     queue.init(&beatmap.elements, 1024, memory.allocators[.MAP_DATA])
     queue.append(&beatmap.elements, null_element)
@@ -454,15 +455,19 @@ _beatmap_allocate_internals :: proc(beatmap: ^Beatmap, kept_music: Sound = {}) {
 beatmap_seek :: proc(beatmap: ^Beatmap, pos: f64) {
     if beatmap.music_clock_source == .WALL {
         beatmap.music_clock_source = .AUDIO
+        sound_set_rate_trim(&beatmap.music, 0)
         notify_warn("reset beatmap music clock source to audio")
     }
     
-    music_pos := pos - f64(game.user_config.universal_offset_ms)
-    sound_set_position_ms(&game.beatmap.music, music_pos)
-    beatmap.music_time_ms = beatmap_music_position_interpolated_ms(beatmap)
-    
-    if !sound_is_playing(&game.beatmap.music) do beatmap.music_time_ms = music_pos
+    beatmap_seek_music(beatmap, beatmap_game_time_to_music_time(beatmap, pos))
     beatmap.auto_last_hit_time_ms = beatmap_music_time_ms(beatmap)
+}
+
+beatmap_seek_music :: proc(beatmap: ^Beatmap, music_pos: f64) {
+    sound_set_position_ms(&beatmap.music, music_pos)
+    beatmap.music_time_ms = beatmap_music_position_interpolated_ms(beatmap)
+
+    if !sound_is_playing(&beatmap.music) do beatmap.music_time_ms = music_pos
 }
 
 beatmap_set_time :: proc(beatmap: ^Beatmap, master_time: f64) {
@@ -504,12 +509,17 @@ beatmap_reset_object_state :: proc(beatmap: ^Beatmap) {
     game.accuracy_display = score_accuracy(&beatmap.score)
 }
 
+// note(isak): the offset makes up for a delay in real time, which spans more of the music the faster it plays
+universal_offset_in_music_time_ms :: proc() -> f64 {
+    return f64(game.user_config.universal_offset_ms) * f64(game.time_rate)
+}
+
 beatmap_music_time_ms :: proc(beatmap: ^Beatmap) -> f64 {
-    return beatmap.music_time_ms + f64(game.user_config.universal_offset_ms) // + beatmap.local_offset_ms
+    return beatmap.music_time_ms + universal_offset_in_music_time_ms() // + beatmap.local_offset_ms
 }
 
 beatmap_game_time_to_music_time :: proc(beatmap: ^Beatmap, game_time: f64) -> f64 {
-    return game_time - f64(game.user_config.universal_offset_ms) // - beatmap.local_offset_ms
+    return game_time - universal_offset_in_music_time_ms() // - beatmap.local_offset_ms
 }
 
 
@@ -530,7 +540,8 @@ beatmap_music_position_interpolated_ms :: proc(beatmap: ^Beatmap) -> (result: f6
 
     last_time := beatmap.music_time_ms
     real_time := game.frame_clock_s
-    song_time := sound_get_audible_position_ms(&beatmap.music)
+    time_rate := f64(game.time_rate)
+    song_time := sound_get_audible_position_ms(&beatmap.music, time_rate)
 
     elapsed_ms := (real_time - beatmap.last_music_position_interpolation_check_time) * 1000
     song_elapsed_ms := song_time - beatmap.music_time_uninterpolated_ms
@@ -549,8 +560,6 @@ beatmap_music_position_interpolated_ms :: proc(beatmap: ^Beatmap) -> (result: f6
         beatmap.music_time_interpolating = false
         return song_time
     }
-
-    time_rate := f64(game.time_rate)
 
     if beatmap.music_time_interpolating {
         result = damp_continuously(last_time + elapsed_ms * time_rate, song_time,

@@ -40,6 +40,7 @@ game: struct {
     
     mode, mode_switching_to: Game_Mode,
     mode_seek_time_on_switch: f64,
+    beatmap_reload_deadline_s: f64, // note(isak): 0 = no reload requested
     
     user_config: User_Configuration,
     tournament_client: bool,
@@ -68,6 +69,7 @@ game: struct {
 
     paused: bool,
     time_rate: f32,
+    hotkey_time_rate: f32,
 
     // note(isak): half-mode construct where we preload a beatmap, wait for a LAN packet, and launch
     // into play mode using wall-clock time as the beatmap clock mode for synchronization
@@ -507,7 +509,7 @@ startup_map_reference :: proc() -> Map_Reference {
     }
     //-- @temp todo(isak): handle this properly when menu mode is a thing
     if len(app.map_references) > 0 do return app.map_references[0]
-    return { folder_path = "songs/test/" }
+    return { folder_path = SONGS_FOLDER + "test/" }
     //--
 }
 
@@ -519,6 +521,10 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
     window_set_resizable(game.mode != .PLAY)
     platform_set_scheduling_priority(game.mode == .PLAY)
     
+    reload_requested := game.beatmap_reload_deadline_s != 0
+    if reload_requested && time_s_since_beginning_of_program() >= game.beatmap_reload_deadline_s {
+        beatmap_open(game.beatmap.map_reference, keep_position = true)
+    }
     if game.mode != .PLAY {
         updated_file := mapset_check_system_file_watch(&game.active_mapset.watch)
         if updated_file != {} {
@@ -529,6 +535,7 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
                     reload_assets = updated_file[.INSO_FILE] || updated_file[.ASSETS])
             }
         }
+        custom_mods_hot_reload()
     }
     
     // note(isak): game logic - map
@@ -615,9 +622,13 @@ osu_on_update :: proc(dt: f64, frame_tsc: i64) {
         results_screen_draw()
     }
     
-    if !lua_beatmap.hide_skin_cursor && !smoke.screenshot_pending {
-        cursor_layer := lua_beatmap.cursor_layer
-        if cursor_layer == layer_id(.BACKGROUND) do cursor_layer = layer_id(.CURSOR)
+    cursor_hidden := smoke.screenshot_pending
+    cursor_layer := layer_id(.CURSOR)
+    for script in lua_active_scripts() {
+        cursor_hidden ||= script.hide_skin_cursor
+        if script.cursor_layer != layer_id(.BACKGROUND) do cursor_layer = script.cursor_layer
+    }
+    if !cursor_hidden {
         r_bind_layer_and_push_current_state_id(cursor_layer, transform = window.screenspace_transform)
     
         cursor_expand_update()
@@ -745,7 +756,8 @@ cursor_draw :: proc(pos: vec2, tex_index: u32) {
     cursor_size := cursor_size_px() * transition_mix(cursor_expand, 1, CURSOR_EXPAND_FACTOR)
     cursor_rect: Rect = { f32(pos.x), f32(pos.y), cursor_size, cursor_size }
     angle := f32(time_s_since_beginning_of_program()) if game.active_skin.cursor_rotate else 0
-    r_draw_layout_rect(&window.renderer.quad_geometry, cursor_rect, .CENTER, color_white,
+    color := with_alpha(color_white, lua_cursor_opacity())
+    r_draw_layout_rect(&window.renderer.quad_geometry, cursor_rect, .CENTER, color,
         tex_index, angle)
 
     // note(isak): cursormiddle sits centered on top and neither rotates nor expands, like stable
@@ -753,7 +765,7 @@ cursor_draw :: proc(pos: vec2, tex_index: u32) {
         size := cursor_companion_size_px(.CURSOR_MIDDLE)
         r_draw_layout_rect(&window.renderer.quad_geometry,
             { f32(pos.x), f32(pos.y), size.x, size.y }, .CENTER,
-            color_white, skin_texture(.CURSOR_MIDDLE))
+            color, skin_texture(.CURSOR_MIDDLE))
     }
 }
 
@@ -762,7 +774,7 @@ CURSOR_SPRITE_RES :: 768
 
 cursor_size_px :: proc() -> f32 {
     cursor_width := game.active_skin.elements[.CURSOR].metrics.x
-    return cursor_width * (window.rect.h / CURSOR_SPRITE_RES) * game.user_config.cursor_size_multiplier
+    return cursor_width * (window.rect.h / CURSOR_SPRITE_RES) * game.user_config.cursor_size_multiplier * lua_cursor_size_multiplier()
 }
 
 cursor_companion_size_px :: proc(el: Skin_Element_Type) -> vec2 {
@@ -846,6 +858,8 @@ cursor_trail_add_smooth :: proc(trail: ^Cursor_Trail, pos: vec2, trail_width: f3
     prev_expires := newest.expires_at_s
 
     pitch := trail_width / CURSOR_TRAIL_SMOOTH_DIV
+    if pitch <= 0 do return
+
     delta := pos - prev_pos
     dist := linalg.length(delta)
     part_count := int(dist / pitch)
@@ -903,9 +917,10 @@ cursor_trail_draw :: proc(trail: ^Cursor_Trail, pos: vec2) {
         r_bind_pipeline({ pipeline = builtin_pipeline_slot(.QUAD_ADDITIVE) })
     }
 
+    opacity := lua_cursor_opacity()
     for i in 0..<trail.count {
         part := trail.parts[(trail.head + i) %% CURSOR_TRAIL_MAX_PARTS]
-        alpha := f32(clamp((part.expires_at_s - now) / length, 0, 1))
+        alpha := f32(clamp((part.expires_at_s - now) / length, 0, 1)) * opacity
         if alpha <= 0 do continue
         r_draw_layout_rect(&window.renderer.quad_geometry,
             {part.pos.x, part.pos.y, size.x, size.y}, .CENTER,

@@ -40,7 +40,7 @@ osu_mod_table := [Osu_Mod]Osu_Mod_Info {
 
 // note(isak): runs before the diff_* -> radius/preempt/window conversions and slider instance writes
 mods_apply_to_map :: proc() {
-    game.time_rate = mod_time_rate()
+    time_rate_recompute()
     for mod in game.mods {
         if apply := osu_mod_table[mod].apply_to_map; apply != nil do apply()
     }
@@ -62,9 +62,35 @@ mod_time_rate :: proc() -> f32 {
     return rate
 }
 
+// note(isak): BASS plays at normal speed when asked for a slower tempo than this, leaving our clock behind
+TIME_RATE_MIN :: f32(0.05)
+TIME_RATE_MAX :: f32(50)
+
 time_rate_recompute :: proc() {
-    game.time_rate = mod_time_rate()
-    sound_set_speed(&game.beatmap.music, game.time_rate)
+    // note(isak): the tournament wall clock only runs at normal speed
+    if game.tournament_client do return
+
+    same_pitch_rate     := mod_time_rate() * game.hotkey_time_rate
+    pitch_shifting_rate := f32(1)
+    for script in lua_active_scripts() {
+        if script.playback_rate_shifts_pitch do pitch_shifting_rate *= script.playback_rate
+        else do same_pitch_rate *= script.playback_rate
+    }
+    same_pitch_rate     = clamp(same_pitch_rate, TIME_RATE_MIN, TIME_RATE_MAX)
+    pitch_shifting_rate = clamp(pitch_shifting_rate, TIME_RATE_MIN, TIME_RATE_MAX)
+
+    game.time_rate = same_pitch_rate * pitch_shifting_rate
+    sound_set_speed(&game.beatmap.music, tempo = same_pitch_rate, resample = pitch_shifting_rate)
+}
+
+time_rate_scale_by_hotkey :: proc(factor: f32) {
+    game.hotkey_time_rate *= factor
+    time_rate_recompute()
+}
+
+time_rate_reset_to_normal :: proc() {
+    game.hotkey_time_rate /= game.time_rate
+    time_rate_recompute()
 }
 
 PRACTICE_MISS_LENIENCY_MS :: 1000

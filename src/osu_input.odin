@@ -214,14 +214,8 @@ handle_play_input_events :: proc() {
         universal_offset_adjust(-offset_step_ms)
     }
     
-    if key_is_pressed(.PAGEUP) {
-        game.time_rate *= 1.5
-        sound_set_speed(&game.beatmap.music, game.time_rate)
-    }
-    if key_is_pressed(.PAGEDOWN) {
-        game.time_rate /= 1.5
-        sound_set_speed(&game.beatmap.music, game.time_rate)
-    }
+    if key_is_pressed(.PAGEUP)   do time_rate_scale_by_hotkey(1.5)
+    if key_is_pressed(.PAGEDOWN) do time_rate_scale_by_hotkey(1 / 1.5)
     
     k1_code, k2_code := game.input.keys[.K1], game.input.keys[.K2]
     game.input.k1 = key_state(k1_code)
@@ -324,18 +318,9 @@ handle_editor_input_events :: proc() {
             beatmap_open(game.beatmap.map_reference, keep_position = true, reload_assets = shift_down)
         }
         
-        if key_is_pressed(.HOME) {
-            game.time_rate = 1
-            sound_set_speed(&game.beatmap.music, game.time_rate)
-        }
-        if key_is_pressed(.PAGEUP) {
-            game.time_rate *= 1.5
-            sound_set_speed(&game.beatmap.music, game.time_rate)
-        }
-        if key_is_pressed(.PAGEDOWN) {
-            game.time_rate /= 1.5
-            sound_set_speed(&game.beatmap.music, game.time_rate)
-        }
+        if key_is_pressed(.HOME)     do time_rate_reset_to_normal()
+        if key_is_pressed(.PAGEUP)   do time_rate_scale_by_hotkey(1.5)
+        if key_is_pressed(.PAGEDOWN) do time_rate_scale_by_hotkey(1 / 1.5)
         
         if key_is_pressed(.Z) && !ctrl_down {
             if len(game.beatmap.hitobjects) > 0 &&

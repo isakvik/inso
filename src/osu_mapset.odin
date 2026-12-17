@@ -95,6 +95,7 @@ Mapset :: struct {
     hitobject_index_by_ms: map[int]int,
 
     buffers: queue.Queue(Mapset_Buffer),
+    audio_filenames: [dynamic]string,
     samples: queue.Queue(Sample),
     sample_slot_by_name: map[string]u32,
     hitsound_slot_by_key: map[Hitsound_Key]u32,
@@ -356,6 +357,7 @@ mapset_reset_script_render_state :: proc(mapset: ^Mapset) {
     mapset.post_passes = make([dynamic]Post_Pass, 0, 8, memory.allocators[.MAP_DATA])
     mapset.custom_layers = make([dynamic]Custom_Layer, 0, MAX_CUSTOM_LAYERS, memory.allocators[.MAP_DATA])
     mapset.layer_capture = {}
+    ubo_clear(&window.user_param_buffer)
     r_rebuild_layer_flush_order(mapset.custom_layers[:])
 }
 
@@ -416,12 +418,14 @@ mapset_open_for_editing :: proc(path: string, osu_filename: string = "") -> (^Ma
     mapset.hitsound_slot_by_key  = make(map[Hitsound_Key]u32, 16)
     mapset.shader_blend_modes    = make([dynamic]Blend_Mode, 0, 8)
     mapset.shader_depth_writes   = make([dynamic]bool, 0, 8)
+    mapset.audio_filenames       = make([dynamic]string, 0, 16)
     mapset_reset_script_render_state(mapset)
 
 
     if !mapset_walk_directory(mapset, path) {
         return mapset, false
     }
+    mapset_load_samples(mapset)
     mapset_apply_hitobject_extra_bits(mapset)
 
     directory_watch_init(&mapset.watch, path)
@@ -577,29 +581,42 @@ mapset_handle_file :: proc(mapset: ^Mapset, file: os.File_Info, rel_prefix := ""
             queue.push_back(&mapset.textures, tex)
         }
         case slice.contains(supported_audio_extensions, extension): {
-            if key, is_hitsound := hitsound_key_from_filename(rel_name); is_hitsound {
-                path_cstr := strings.clone_to_cstring(file.name, context.allocator)
-                sample, ok := sample_load_file(path_cstr, alloc = context.allocator)
-                if ok {
-                    sample_path := strings.clone(rel_name, memory.allocators[.MAPSET])
-                    slot := u32(mapset.samples.len)
-                    mapset.sample_slot_by_name[sample_path] = slot
-                    sample.filepath = sample_path
-                    queue.push_back(&mapset.samples, sample)
-    
-                    existing_slot, taken := mapset.hitsound_slot_by_key[key]
-                    if !taken || audio_extension_rank(sample_path) <
-                        audio_extension_rank(queue.get_ptr(&mapset.samples, existing_slot).filepath) {
-                        mapset.hitsound_slot_by_key[key] = slot
-                    }
-                } else {
-                    log.errorf("mapset: failed to load sample '{}'", file.name)
-                    notify_error("mapset: failed to load sample '%s'", file.name)
-                }
-            }
+            append(&mapset.audio_filenames, strings.clone(rel_name, memory.allocators[.MAPSET]))
         }
     }
     return true
+}
+
+// note(isak): runs after the folder walk, the song's name is only known once the .osu is parsed
+mapset_load_samples :: proc(mapset: ^Mapset) {
+    os.change_directory(mapset.folder_path)
+    defer os.change_directory(app.base_dir)
+
+    song_filename := to_forward_slash(mapset.osu_map.audio_filename)
+    for filename in mapset.audio_filenames {
+        if strings.equal_fold(filename, song_filename) do continue
+
+        sample, ok := sample_load_file(strings.clone_to_cstring(filename, context.temp_allocator), alloc = context.allocator)
+        if !ok {
+            log.errorf("mapset: failed to load sample '{}'", filename)
+            notify_error("mapset: failed to load sample '%s'", filename)
+            continue
+        }
+
+        slot := u32(mapset.samples.len)
+        mapset.sample_slot_by_name[filename] = slot
+        sample.filepath = filename
+        queue.push_back(&mapset.samples, sample)
+
+        key, is_hitsound := hitsound_key_from_filename(filename)
+        if !is_hitsound do continue
+
+        existing_slot, taken := mapset.hitsound_slot_by_key[key]
+        if !taken || audio_extension_rank(filename) <
+            audio_extension_rank(queue.get_ptr(&mapset.samples, existing_slot).filepath) {
+            mapset.hitsound_slot_by_key[key] = slot
+        }
+    }
 }
 
 inso_subsection_name :: proc(line: string) -> (name: string, is_subsection: bool) {

@@ -8,6 +8,7 @@ NOTIFY_BUFFER_SIZE :: 16 * 1024
 
 Directory_Watch :: struct {
     initialized: bool,
+    recursive: bool,
     overlapped: windows.OVERLAPPED,
     notify_buf: [NOTIFY_BUFFER_SIZE]u8,
     buf_len: u32,
@@ -20,8 +21,8 @@ Directory_Watch :: struct {
 
 // note(isak): the kernel holds pointers to overlapped/notify_buf while a read is pending,
 // never construct one in a local and copy it
-directory_watch_init :: proc(watch: ^Directory_Watch, path: string) {
-    watch^ = Directory_Watch{ path = path }
+directory_watch_init :: proc(watch: ^Directory_Watch, path: string, recursive := true) {
+    watch^ = Directory_Watch{ path = path, recursive = recursive }
 
     watch.dir_handle = windows.CreateFileW(
         windows.utf8_to_wstring(path),
@@ -105,7 +106,7 @@ _directory_watch_start_io :: proc(watch: ^Directory_Watch) {
         watch.dir_handle,
         &watch.notify_buf,
         NOTIFY_BUFFER_SIZE,
-        true,
+        windows.BOOL(watch.recursive),
         windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME |
         windows.FILE_NOTIFY_CHANGE_CREATION  | windows.FILE_NOTIFY_CHANGE_LAST_WRITE,
         nil,

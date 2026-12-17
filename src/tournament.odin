@@ -83,7 +83,7 @@ tournament_audio_servo :: proc(beatmap: ^Beatmap) {
         return
     }
 
-    audio_behind_ms := beatmap.music_time_ms - sound_get_audible_position_ms(&beatmap.music)
+    audio_behind_ms := beatmap.music_time_ms - sound_get_audible_position_ms(&beatmap.music, f64(game.time_rate))
     beatmap.wall_servo_error_ms = damp_continuously(beatmap.wall_servo_error_ms, audio_behind_ms,
         TOURNAMENT_SERVO_SMOOTH_HALF_LIFE_MS, game.dt)
 
@@ -92,7 +92,7 @@ tournament_audio_servo :: proc(beatmap: ^Beatmap) {
        beatmap.music_time_ms >= beatmap.wall_snap_cooldown_until_ms {
         log.warnf("tournament: servo error %.0fms is beyond rate recovery, snapping audio to the clock",
             beatmap.wall_servo_error_ms)
-        sound_set_position_ms(&beatmap.music, beatmap.music_time_ms)
+        sound_set_audible_position_ms(&beatmap.music, beatmap.music_time_ms, f64(game.time_rate))
         beatmap.wall_servo_error_ms = 0
         beatmap.wall_snap_cooldown_until_ms = beatmap.music_time_ms + TOURNAMENT_SERVO_SNAP_COOLDOWN_MS
         sound_set_rate_trim(&beatmap.music, 0)

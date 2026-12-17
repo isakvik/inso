@@ -90,7 +90,7 @@ lua_beatmap_event_docs := [Lua_Beatmap_Event_Type]Lua_Beatmap_Event_Doc {
     },
     .ON_CURSOR_MOVED = {
         "void on_cursor_moved( float x, float y )",
-        "called when the cursor moves, with the new position in screen pixels.",
+        "called when the cursor moves, with the new position in playfield (osupx) space.",
     },
     .ON_JUDGEMENT = {
         "void on_judgement( Hitobject hitobject, Judgement judgement, float timing_error_ms )",
@@ -117,28 +117,34 @@ lua_beatmap_event_docs := [Lua_Beatmap_Event_Type]Lua_Beatmap_Event_Doc {
 //////////////////////////////////////////////////////
 // note(isak): beatmap event API
 
+lua_beatmap_on_init :: proc() {
+    lua_scripts.in_init = true
+    defer lua_scripts.in_init = false
+    lua_call_beatmap_func(.ON_INIT)
+}
+
 lua_beatmap_on_update :: proc(time_ms: f64) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_UPDATE], time_ms,
-        proc(time_ms: f64) -> i32 {
-            lua.pushnumber(lua_beatmap.state, lua.Number(time_ms))
+    lua_call_beatmap_func(.ON_UPDATE, time_ms,
+        proc(L: ^lua.State, time_ms: f64) -> i32 {
+            lua.pushnumber(L, lua.Number(time_ms))
             return 1
         }
     )
 }
 
 lua_beatmap_on_fixed_update :: proc(time_ms: f64) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_FIXED_UPDATE], time_ms,
-        proc(time_ms: f64) -> i32 {
-            lua.pushnumber(lua_beatmap.state, lua.Number(time_ms))
+    lua_call_beatmap_func(.ON_FIXED_UPDATE, time_ms,
+        proc(L: ^lua.State, time_ms: f64) -> i32 {
+            lua.pushnumber(L, lua.Number(time_ms))
             return 1
         }
     )
 }
 
 lua_beatmap_on_beat :: proc(beat: int) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_BEAT], beat,
-        proc(beat: int) -> i32 {
-            lua.pushinteger(lua_beatmap.state, lua.Integer(beat))
+    lua_call_beatmap_func(.ON_BEAT, beat,
+        proc(L: ^lua.State, beat: int) -> i32 {
+            lua.pushinteger(L, lua.Integer(beat))
             return 1
         }
     )
@@ -149,72 +155,72 @@ lua_beatmap_on_timing_change :: proc(beat: int, bpm: f64) {
         beat: int, 
         bpm: f64
     }
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_TIMING_CHANGE], Lua_Timing_Change_Params{beat, bpm},
-        proc(params: Lua_Timing_Change_Params) -> i32 {
-            lua.pushinteger(lua_beatmap.state, lua.Integer(params.beat))
-            lua.pushnumber(lua_beatmap.state, lua.Number(params.bpm))
+    lua_call_beatmap_func(.ON_TIMING_CHANGE, Lua_Timing_Change_Params{beat, bpm},
+        proc(L: ^lua.State, params: Lua_Timing_Change_Params) -> i32 {
+            lua.pushinteger(L, lua.Integer(params.beat))
+            lua.pushnumber(L, lua.Number(params.bpm))
             return 2
         }
     )
 }
 
 lua_beatmap_on_pause_change :: proc(paused: bool) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_PAUSE_CHANGE], paused,
-        proc(paused: bool) -> i32 {
-            lua.pushboolean(lua_beatmap.state, b32(paused))
+    lua_call_beatmap_func(.ON_PAUSE_CHANGE, paused,
+        proc(L: ^lua.State, paused: bool) -> i32 {
+            lua.pushboolean(L, b32(paused))
             return 1
         }
     )
 }
 
 lua_beatmap_on_kiai_change :: proc(kiai: bool) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_KIAI_CHANGE], kiai,
-        proc(kiai: bool) -> i32 {
-            lua.pushboolean(lua_beatmap.state, b32(kiai))
+    lua_call_beatmap_func(.ON_KIAI_CHANGE, kiai,
+        proc(L: ^lua.State, kiai: bool) -> i32 {
+            lua.pushboolean(L, b32(kiai))
             return 1
         }
     )
 }
 
 lua_beatmap_on_controller_pressed :: proc(key: cstring) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_CONTROLLER_PRESSED], key,
-        proc(key: cstring) -> i32 {
-            lua.pushstring(lua_beatmap.state, key)
+    lua_call_beatmap_func(.ON_CONTROLLER_PRESSED, key,
+        proc(L: ^lua.State, key: cstring) -> i32 {
+            lua.pushstring(L, key)
             return 1
         }
     )
 }
 lua_beatmap_on_controller_released :: proc(key: cstring) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_CONTROLLER_RELEASED], key,
-        proc(key: cstring) -> i32 {
-            lua.pushstring(lua_beatmap.state, key)
+    lua_call_beatmap_func(.ON_CONTROLLER_RELEASED, key,
+        proc(L: ^lua.State, key: cstring) -> i32 {
+            lua.pushstring(L, key)
             return 1
         }
     )
 }
 
 lua_beatmap_on_key_pressed :: proc(key: sdl.Scancode) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_KEY_DOWN], key,
-        proc(key: sdl.Scancode) -> i32 {
-            lua.pushstring(lua_beatmap.state, sdl.GetScancodeName(key))
+    lua_call_beatmap_func(.ON_KEY_DOWN, key,
+        proc(L: ^lua.State, key: sdl.Scancode) -> i32 {
+            lua.pushstring(L, sdl.GetScancodeName(key))
             return 1
         }
     )
 }
 lua_beatmap_on_key_released :: proc(key: sdl.Scancode) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_KEY_UP], key,
-        proc(key: sdl.Scancode) -> i32 {
-            lua.pushstring(lua_beatmap.state, sdl.GetScancodeName(key))
+    lua_call_beatmap_func(.ON_KEY_UP, key,
+        proc(L: ^lua.State, key: sdl.Scancode) -> i32 {
+            lua.pushstring(L, sdl.GetScancodeName(key))
             return 1
         }
     )
 }
 
 lua_beatmap_on_cursor_moved :: proc(pos: vec2) {
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_CURSOR_MOVED], pos,
-        proc(pos: vec2) -> i32 {
-            lua.pushnumber(lua_beatmap.state, lua.Number(pos.x))
-            lua.pushnumber(lua_beatmap.state, lua.Number(pos.y))
+    lua_call_beatmap_func(.ON_CURSOR_MOVED, pos,
+        proc(L: ^lua.State, pos: vec2) -> i32 {
+            lua.pushnumber(L, lua.Number(pos.x))
+            lua.pushnumber(L, lua.Number(pos.y))
             return 2
         }
     )
@@ -222,14 +228,14 @@ lua_beatmap_on_cursor_moved :: proc(pos: vec2) {
 
 lua_beatmap_on_map_complete :: proc() {
     if !lua_cares_about_event(.ON_MAP_COMPLETE) do return
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_MAP_COMPLETE])
+    lua_call_beatmap_func(.ON_MAP_COMPLETE)
 }
 
 lua_beatmap_on_combo_break :: proc(lost_combo: int) {
     if !lua_cares_about_event(.ON_COMBO_BREAK) do return
-    lua_call_beatmap_func(lua_beatmap_event_names[.ON_COMBO_BREAK], lost_combo,
-        proc(lost_combo: int) -> i32 {
-            lua.pushinteger(lua_beatmap.state, lua.Integer(lost_combo))
+    lua_call_beatmap_func(.ON_COMBO_BREAK, lost_combo,
+        proc(L: ^lua.State, lost_combo: int) -> i32 {
+            lua.pushinteger(L, lua.Integer(lost_combo))
             return 1
         }
     )
@@ -242,15 +248,15 @@ lua_beatmap_on_judgement :: proc(hobj_index: int, judgement: Judgement_Type, tim
             judgement:       Judgement_Type,
             timing_error_ms: f64,
         }
-        lua_call_beatmap_func(lua_beatmap_event_names[.ON_JUDGEMENT], Lua_Judgement_Result{hobj_index, judgement, timing_error_ms},
-            proc(result: Lua_Judgement_Result) -> i32 {
+        lua_call_beatmap_func(.ON_JUDGEMENT, Lua_Judgement_Result{hobj_index, judgement, timing_error_ms},
+            proc(L: ^lua.State, result: Lua_Judgement_Result) -> i32 {
                 if result.hobj_index >= 0 {
-                    lua_create_userdata(lua_beatmap.state, result.hobj_index, lua_classes[.HITOBJECT].name)
+                    lua_create_userdata(L, result.hobj_index, lua_classes[.HITOBJECT].name)
                 } else {
-                    lua.pushnil(lua_beatmap.state)
+                    lua.pushnil(L)
                 }
-                lua.pushinteger(lua_beatmap.state, cast(lua.Integer)result.judgement)
-                lua.pushnumber(lua_beatmap.state, lua.Number(result.timing_error_ms))
+                lua.pushinteger(L, cast(lua.Integer)result.judgement)
+                lua.pushnumber(L, lua.Number(result.timing_error_ms))
                 return 3
             }
         )
@@ -259,32 +265,32 @@ lua_beatmap_on_judgement :: proc(hobj_index: int, judgement: Judgement_Type, tim
     _lua_dispatch_judgement_events(hobj_index, judgement, timing_error_ms)
 }
 
-// note(isak): asks the script to validate a pending judgement before it commits. nil/no return
-// passes it through; a Judgement value (with an optional replacement timing error) overwrites it.
-// NONE and out-of-range values are rejected - a judgement can be rewritten, never cancelled
-lua_beatmap_validate_judgement :: proc(hobj_index: int, type: Judgement_Type, time_error_ms: f64) -> (Judgement_Type, f64) {
-    if !lua_cares_about_event(.VALIDATE_JUDGEMENT) do return type, time_error_ms
+// note(isak): asks every script to validate a pending judgement before it commits, each one seeing the
+// previous script's verdict. nil/no return passes it through; a Judgement value (with an optional
+// replacement timing error) overwrites it. NONE and out-of-range values are rejected - a judgement can be
+// rewritten, never cancelled
+lua_beatmap_validate_judgement :: proc(hobj_index: int, type: Judgement_Type, time_error_ms: f64) -> (validated: Judgement_Type, error_ms: f64) {
+    validated, error_ms = type, time_error_ms
+    for script in lua_active_scripts() {
+        if .VALIDATE_JUDGEMENT not_in script.registered_events do continue
 
-    L := lua_beatmap.state
-    lua_beatmap.last_callback = lua_beatmap_event_names[.VALIDATE_JUDGEMENT]
-    lua.getglobal(L, lua_beatmap_event_names[.VALIDATE_JUDGEMENT])
-    lua_create_userdata(L, hobj_index, lua_classes[.HITOBJECT].name)
-    lua.pushinteger(L, cast(lua.Integer)type)
-    lua.pushnumber(L, lua.Number(time_error_ms))
-    if !lua_pcall_with_watchdog(L, 3, 2, "judgement validation error:") {
-        return type, time_error_ms
+        L := script.state
+        lua_scripts.last_callback = lua_beatmap_event_names[.VALIDATE_JUDGEMENT]
+        lua_push_event_callback(L, .VALIDATE_JUDGEMENT)
+        lua_create_userdata(L, hobj_index, lua_classes[.HITOBJECT].name)
+        lua.pushinteger(L, cast(lua.Integer)validated)
+        lua.pushnumber(L, lua.Number(error_ms))
+        if !lua_pcall_with_watchdog(L, 3, 2, "judgement validation error:") do continue
+        defer lua.pop(L, 2)
+
+        if !lua.isnumber(L, -2) do continue
+        replacement := lua.tointeger(L, -2)
+        if replacement <= cast(lua.Integer)Judgement_Type.NONE || replacement > cast(lua.Integer)max(Judgement_Type) do continue
+
+        validated = Judgement_Type(replacement)
+        if lua.isnumber(L, -1) do error_ms = f64(lua.tonumber(L, -1))
     }
-    defer lua.pop(L, 2)
-
-    if !lua.isnumber(L, -2) do return type, time_error_ms
-    replacement := lua.tointeger(L, -2)
-    if replacement <= cast(lua.Integer)Judgement_Type.NONE || replacement > cast(lua.Integer)max(Judgement_Type) {
-        return type, time_error_ms
-    }
-
-    error_ms := time_error_ms
-    if lua.isnumber(L, -1) do error_ms = f64(lua.tonumber(L, -1))
-    return Judgement_Type(replacement), error_ms
+    return validated, error_ms
 }
 
 
@@ -316,29 +322,31 @@ judgement_type_name :: proc "contextless" (j: Judgement_Type) -> cstring {
 // and "judgement:<Type>" get (value, err). value is the numeric Judgement enum, so scripts compare
 // against the exported Judgement table.
 _lua_dispatch_judgement_events :: proc(hobj_index: int, judgement: Judgement_Type, timing_error_ms: f64) {
-    L := lua_beatmap.state
-    typed := strings.concatenate({"judgement:", string(judgement_type_name(judgement))}, context.temp_allocator)
+    typed_event_name := strings.concatenate({"judgement:", string(judgement_type_name(judgement))}, context.temp_allocator)
+    for script in lua_active_scripts() {
+        L := script.state
 
-    listeners := make([dynamic]Lua_Event_Registration, context.temp_allocator)
-    for reg in lua_beatmap.event_registrations {
-        per_object := !reg.is_global &&
-            reg.class == .HITOBJECT &&
-            reg.handle_key == u64(hobj_index) &&
-            reg.name == "judgement"
-        global := reg.is_global && (reg.name == "judgement" || reg.name == typed)
-        if per_object || global do append(&listeners, reg)
-    }
-
-    for reg in listeners {
-        lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(reg.callback_ref))
-        n_args := i32(2)
-        if !reg.is_global {
-            _lua_push_event_target(L, .HITOBJECT, u64(hobj_index))
-            n_args = 3
+        listeners := make([dynamic]Lua_Event_Registration, context.temp_allocator)
+        for reg in script.event_registrations {
+            per_object := !reg.is_global &&
+                reg.class == .HITOBJECT &&
+                reg.handle_key == u64(hobj_index) &&
+                reg.name == "judgement"
+            global := reg.is_global && (reg.name == "judgement" || reg.name == typed_event_name)
+            if per_object || global do append(&listeners, reg)
         }
-        lua.pushinteger(L, cast(lua.Integer)judgement)
-        lua.pushnumber(L, lua.Number(timing_error_ms))
-        lua_pcall_with_watchdog(L, n_args, 0, "judgement event error:")
+
+        for reg in listeners {
+            lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(reg.callback_ref))
+            n_args := i32(2)
+            if !reg.is_global {
+                _lua_push_event_target(L, .HITOBJECT, u64(hobj_index))
+                n_args = 3
+            }
+            lua.pushinteger(L, cast(lua.Integer)judgement)
+            lua.pushnumber(L, lua.Number(timing_error_ms))
+            lua_pcall_with_watchdog(L, n_args, 0, "judgement event error:")
+        }
     }
 }
 
@@ -347,18 +355,24 @@ lua_call_beatmap_func :: proc {
     _lua_call_beatmap_func_with_params,
 }
 
-_lua_call_beatmap_func_with_params :: proc(name: cstring, data: $T, param_writer: proc(data: T) -> i32) {
-    L:= lua_beatmap.state
-    lua_beatmap.last_callback = name
-    lua.getglobal(L, name)
-    
-    param_count := param_writer(data)
-    lua_pcall_with_watchdog(L, param_count, 0)
+_lua_call_beatmap_func_with_params :: proc(event: Lua_Beatmap_Event_Type, data: $T, param_writer: proc(L: ^lua.State, data: T) -> i32) {
+    for script in lua_active_scripts() {
+        if event not_in script.registered_events do continue
+
+        lua_scripts.last_callback = lua_beatmap_event_names[event]
+        lua_push_event_callback(script.state, event)
+
+        param_count := param_writer(script.state, data)
+        lua_pcall_with_watchdog(script.state, param_count, 0)
+    }
 }
 
-_lua_call_beatmap_func_no_params :: proc(name: cstring) {
-    L:= lua_beatmap.state
-    lua_beatmap.last_callback = name
-    lua.getglobal(L, name)
-    lua_pcall_with_watchdog(L, 0, 0)
+_lua_call_beatmap_func_no_params :: proc(event: Lua_Beatmap_Event_Type) {
+    for script in lua_active_scripts() {
+        if event not_in script.registered_events do continue
+
+        lua_scripts.last_callback = lua_beatmap_event_names[event]
+        lua_push_event_callback(script.state, event)
+        lua_pcall_with_watchdog(script.state, 0, 0)
+    }
 }

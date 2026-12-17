@@ -56,6 +56,9 @@ app: struct {
 
     skin_references:      [dynamic]Skin_Reference,
     skin_reference_names: [dynamic]cstring, // note(isak): parallel for imgui
+
+    custom_mods: [dynamic]Custom_Mod,
+    custom_mods_watch: Directory_Watch,
     
     ui_enabled: bool,
     ui_wants_mouse: bool,
@@ -67,6 +70,7 @@ app: struct {
     audio_device_names: [dynamic]cstring, // note(isak): parallel for imgui
     audio_device_row: map[Audio_Device]int, // note(isak): enumerated device index -> dropdown row
     offset_window_open: bool,
+    mods_window_open: bool,
 
 }
 

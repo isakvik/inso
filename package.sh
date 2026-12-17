@@ -6,6 +6,7 @@ release_dir=build-release
 exec_name=inso
 zip_name=inso-${VERSION}-linux-x64.zip
 
+rm -rf "$release_dir"
 mkdir -p "$release_dir"
 
 echo "[package] building ${VERSION}..."
@@ -19,11 +20,17 @@ odin build ./src \
     -o:speed \
     -extra-linker-flags:"-Llib/linux/ -Wl,-rpath,\$ORIGIN -ldl -lm"
 
+odin build ./tools/inso_lan_broadcast -out:"$release_dir/inso_lan_broadcast" -o:speed
+
 echo "[package] copying runtime files..."
 
 cp -f lib/linux/* "$release_dir/"
-for d in data shaders skins songs; do
+for d in data shaders skins mods; do
     cp -rf "$d" "$release_dir/"
+done
+mkdir -p "$release_dir/songs"
+for song in "good bye mr jack" "ibis trismegistus"; do
+    cp -rf "songs/$song" "$release_dir/songs/"
 done
 
 echo "[package] generating lua docs..."

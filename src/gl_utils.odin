@@ -118,6 +118,10 @@ ubo_init :: proc($T: typeid, count: int) -> GL_Uniform_Buffer(T) {
     gl.NamedBufferStorage(result.id, result.size, nil, gl.DYNAMIC_STORAGE_BIT)
     return result
 }
+
+ubo_clear :: proc(ubo: ^GL_Uniform_Buffer($T)) {
+    gl.ClearNamedBufferData(ubo.id, gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE, nil)
+}
     
 ubo_bind :: proc(buf: ^GL_Uniform_Buffer($T), bindIndex: u32) {
     gl.BindBufferBase(

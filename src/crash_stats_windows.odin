@@ -5,7 +5,7 @@ import win "core:sys/windows"
 import "core:fmt"
 import gl "vendor:OpenGL"
 
-CRASH_STATS_ARENAS :: 9
+CRASH_STATS_ARENAS :: 10
 #assert(CRASH_STATS_ARENAS == len(Memory_Arena_Type))
 CRASH_STATS_LAYERS :: 8
 #assert(CRASH_STATS_LAYERS == len(Layer))
@@ -138,8 +138,8 @@ crash_stats_write :: proc(frame_count: u64, dt_ms: f64) {
         s.arena_peak[i]    = max(s.arena_peak[i], used)
     }
 
-    if lua_beatmap.last_callback != nil {
-        cb := string(lua_beatmap.last_callback)
+    if lua_scripts.last_callback != nil {
+        cb := string(lua_scripts.last_callback)
         copy_fixed(s.lua_last_callback[:], cb)
     }
 

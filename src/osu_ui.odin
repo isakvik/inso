@@ -277,8 +277,7 @@ timeline_update :: proc(ui: ^UI_Timeline) {
             seeking_backward = seek_to_ms < game.beatmap.music_time_ms
             // note(isak): the timeline lives in raw playhead space (see render_timeline_clipspace),
             // so seek the audio directly rather than through the master-time beatmap_seek
-            sound_set_position_ms(&game.beatmap.music, seek_to_ms)
-            game.beatmap.music_time_ms = beatmap_music_position_interpolated_ms(&game.beatmap)
+            beatmap_seek_music(&game.beatmap, seek_to_ms)
         }
 
         // note(isak): same policy as editor_seek - backward seeks re-show expired objects
@@ -545,7 +544,8 @@ results_screen_draw :: proc() {
         pos = {center_x, y}, size = to_ui_scale(18 * s),
         color = {255, 255, 255, 180}, align_h = .Center, align_v = .Middle)
 
-    if game.mods != {} {
+    custom_mod_names := running_custom_mod_names()
+    if game.mods != {} || len(custom_mod_names) > 0 {
         y += to_ui_scale(26 * s)
         mods_str: strings.Builder
         strings.builder_init(&mods_str, context.temp_allocator)
@@ -555,14 +555,14 @@ results_screen_draw :: proc() {
             info := osu_mod_table[mod]
             strings.write_string(&mods_str, string(info.short_name if info.short_name != nil else info.name))
         }
+        for name in custom_mod_names {
+            strings.write_string(&mods_str, " ")
+            strings.write_string(&mods_str, name)
+        }
         push_text(&window.renderer, strings.to_string(mods_str),
             pos = {center_x, y}, size = to_ui_scale(14 * s),
             color = {255, 255, 255, 150}, align_h = .Center, align_v = .Middle)
     }
-
-    push_text(&window.renderer, "saved to scores/",
-        pos = {center_x, window.rect.h - to_ui_scale(64 * s)}, size = to_ui_scale(14 * s),
-        color = {255, 255, 255, 120}, align_h = .Center, align_v = .Middle)
 }
 
 score_write_results_file :: proc() {
@@ -570,9 +570,9 @@ score_write_results_file :: proc() {
     year, month, day := time.date(now)
     hour, minute, second := time.clock_from_time(now)
 
-    _ = os.make_directory("scores")
-    path := fmt.tprintf("scores/%04d-%02d-%02d_%02d-%02d-%02d.txt",
-        year, int(month), day, hour, minute, second)
+    _ = os.make_directory(SCORES_FOLDER)
+    path := fmt.tprintf("%s%04d-%02d-%02d_%02d-%02d-%02d.txt",
+        SCORES_FOLDER, year, int(month), day, hour, minute, second)
 
     score := &game.beatmap.score
     hit_errors := score_hit_error_stats()
@@ -585,6 +585,10 @@ score_write_results_file :: proc() {
     for mod in game.mods {
         if strings.builder_len(mods_text) > 0 do strings.write_string(&mods_text, ", ")
         strings.write_string(&mods_text, string(osu_mod_table[mod].name))
+    }
+    for name in running_custom_mod_names() {
+        if strings.builder_len(mods_text) > 0 do strings.write_string(&mods_text, ", ")
+        strings.write_string(&mods_text, custom_mod_score_label(name))
     }
 
     // note(isak): defaults are captured before mods apply, so any difference is an adjusted play

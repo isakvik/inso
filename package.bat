@@ -22,8 +22,11 @@ if %ERRORLEVEL% neq 0 goto stop
 echo [package] copying runtime files...
 
 xcopy ".\lib\windows\*.dll" ".\%release_dir%" /Y /I /Q
-for %%d in (data shaders skins songs) do (
+for %%d in (data shaders skins mods) do (
     xcopy /E /I /Y /Q ".\%%d" ".\%release_dir%\%%d"
+)
+for %%s in ("good bye mr jack" "ibis trismegistus") do (
+    xcopy /E /I /Y /Q ".\songs\%%~s" ".\%release_dir%\songs\%%~s"
 )
 
 echo [package] generating lua docs...

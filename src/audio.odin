@@ -81,6 +81,9 @@ Sample :: struct {
 audio_init :: proc() -> bool {
     _audio_enumerate_devices()
 
+    // note(isak): osu! maps are timed with this on. otherwise mp3s without an encoder tag start 529 samples early
+    bass.SetConfig(bass.CONFIG_MP3_OLDGAPS, 1)
+
     // note(isak): device 0 is BASS's "no sound" device; every sound source (music stream, loop
     // streams, sample channels, samples) refers to it and survives output device teardowns, since
     // a reinit only ever frees the current output device. actual output goes through the device
@@ -389,17 +392,16 @@ sound_is_finished :: proc(sound: ^Sound) -> (result: bool) {
 }
 
 sound_get_length_ms :: proc(sound: ^Sound) -> (result: f64) {
-    if audio.ready {
-        length := bass.ChannelGetLength(sound.handle, bass.POS_BYTE)
-        result = bass.ChannelBytes2Seconds(sound.handle, length) * 1000
-    }
-    return result
+    if sound.handle == 0 do return 0
+
+    length := bass.ChannelGetLength(sound.handle, bass.POS_BYTE)
+    return bass.ChannelBytes2Seconds(sound.handle, length) * 1000
 }
 
-sound_get_audible_position_ms :: proc(sound: ^Sound) -> (result: f64) {
+sound_get_audible_position_ms :: proc(sound: ^Sound, playback_rate: f64) -> (result: f64) {
     if audio.ready {
         pos := bass.ChannelGetPosition(sound.handle, bass.POS_BYTE)
-        result = max(0, bass.ChannelBytes2Seconds(sound.handle, pos) * 1000 - audio.output_latency_ms)
+        result = max(0, bass.ChannelBytes2Seconds(sound.handle, pos) * 1000 - audio.output_latency_ms * playback_rate)
     }
     return result
 }
@@ -414,14 +416,24 @@ sound_get_position_fract :: proc(sound: ^Sound) -> (result: f64) {
 }
 
 sound_set_position_ms :: proc(sound: ^Sound, ms: f64) {
-    if audio.ready {
-        // note(isak): small epsilon here; setting the position to somewhere after this fails
-        ms := clamp(ms, 0, sound_get_length_ms(sound) - 0.01)
-        pos_bytes := bass.ChannelSeconds2Bytes(sound.handle, ms / 1000)
-        if !bass.Mixer_ChannelSetPosition(sound.handle, pos_bytes, bass.POS_BYTE) {
-            log.error("BASS channel set position error:", bass.ErrorGetCode())
-        }
+    if sound.handle == 0 do return
+
+    // note(isak): small epsilon here; setting the position to somewhere after this fails
+    ms := clamp(ms, 0, sound_get_length_ms(sound) - 0.01)
+    pos_bytes := bass.ChannelSeconds2Bytes(sound.handle, ms / 1000)
+
+    // note(isak): there's no mixer to go through while the output device is gone
+    is_in_mixer := bass.Mixer_ChannelGetMixer(sound.handle) != 0
+    position_set := bass.Mixer_ChannelSetPosition(sound.handle, pos_bytes, bass.POS_BYTE) if is_in_mixer else
+        bass.ChannelSetPosition(sound.handle, pos_bytes, bass.POS_BYTE)
+    if !position_set {
+        log.error("BASS channel set position error:", bass.ErrorGetCode())
     }
+}
+
+// note(isak): whatever gets mixed now is only heard one output latency later
+sound_set_audible_position_ms :: proc(sound: ^Sound, ms, playback_rate: f64) {
+    sound_set_position_ms(sound, ms + audio.output_latency_ms * playback_rate)
 }
 
 sound_set_position_fract :: proc(sound: ^Sound, fract: f64) {
@@ -443,25 +455,26 @@ sound_set_volume :: proc(sound: ^Sound, volume: f32) {
     }
 }
 
-sound_set_speed :: proc(sound: ^Sound, rate: f32, compensate_pitch: bool = true) {
-    if audio.ready {
-        rate := clamp(rate, 1/50, 50)
-        
-        freq: f32
-        if !bass.ChannelGetAttribute(sound.handle, bass.ATTRIB_FREQ, &freq) {
-            log.error("BASS channel get freq error:", bass.ErrorGetCode())
-        }
-        
-        freq_target := (compensate_pitch ? (rate-1.0) * 100.0 : rate * freq)
-        if !bass.ChannelSetAttribute(sound.handle, (compensate_pitch ? bass.ATTRIB_TEMPO : bass.ATTRIB_TEMPO_FREQ), freq_target) {
-            log.error("BASS channel set tempo error:", bass.ErrorGetCode(), compensate_pitch)
-        }
+// note(isak): tempo keeps the pitch, resampling takes it along. the sound plays at the product of both
+sound_set_speed :: proc(sound: ^Sound, tempo, resample: f32) {
+    if sound.handle == 0 do return
+
+    info: bass.CHANNELINFO
+    if !bass.ChannelGetInfo(sound.handle, &info) {
+        log.error("BASS channel get info error:", bass.ErrorGetCode())
+        return
+    }
+    if !bass.ChannelSetAttribute(sound.handle, bass.ATTRIB_TEMPO, (tempo - 1) * 100) {
+        log.error("BASS channel set tempo error:", bass.ErrorGetCode())
+    }
+    if !bass.ChannelSetAttribute(sound.handle, bass.ATTRIB_TEMPO_FREQ, f32(info.freq) * resample) {
+        log.error("BASS channel set resampling error:", bass.ErrorGetCode())
     }
 }
 
 // note(isak): nudges playback rate by a fraction. continuous resample-ratio change
 sound_set_rate_trim :: proc(sound: ^Sound, trim: f64) {
-    if !audio.ready || sound.rate_trim == trim do return
+    if sound.handle == 0 || sound.rate_trim == trim do return
     if sound.rate_trim_base_freq == 0 {
         if !bass.ChannelGetAttribute(sound.handle, bass.ATTRIB_FREQ, &sound.rate_trim_base_freq) do return
     }
@@ -474,10 +487,10 @@ sound_set_rate_trim :: proc(sound: ^Sound, trim: f64) {
 // game_sound_stop, teardown) - letting BASS autofree an ended stream first would make our
 // destroy path hit a dead handle that BASS may have recycled for a new channel
 sound_play :: proc(sound: ^Sound, start_paused: bool = false, volume: f32 = 1.0, group: Sound_Group = .MUSIC) {
-    if !audio.ready do return
     sound.paused = start_paused
     sound.volume = volume
     sound.group = group
+    if !audio.ready do return
 
     bass.ChannelSetAttribute(sound.handle, bass.ATTRIB_VOL, volume)
 
@@ -494,17 +507,13 @@ sound_play :: proc(sound: ^Sound, start_paused: bool = false, volume: f32 = 1.0,
 }
 
 sound_resume :: proc(sound: ^Sound) {
-    if audio.ready {
-        bass.Mixer_ChannelFlags(sound.handle, 0, bass.MIXER_CHAN_PAUSE)
-        sound.paused = false
-    }
+    sound.paused = false
+    if audio.ready do bass.Mixer_ChannelFlags(sound.handle, 0, bass.MIXER_CHAN_PAUSE)
 }
 
 sound_pause :: proc(sound: ^Sound) {
-    if audio.ready {
-        bass.Mixer_ChannelFlags(sound.handle, bass.MIXER_CHAN_PAUSE, bass.MIXER_CHAN_PAUSE)
-        sound.paused = true
-    }
+    sound.paused = true
+    if audio.ready do bass.Mixer_ChannelFlags(sound.handle, bass.MIXER_CHAN_PAUSE, bass.MIXER_CHAN_PAUSE)
 }
 
 // note(isak): attaches a source to a group mixer with the standard flags

@@ -47,8 +47,8 @@ find_glslang :: proc() -> string {
 		join({exe_dir, "glslang"}),
 		join({exe_dir, "glslang.exe"}),
 		join({exe_dir, "glslangValidator"}),
-		join({exe_dir, "tools", "glslang", os_suffix, "glslang"}),
-		join({exe_dir, "tools", "glslang", os_suffix, "glslang.exe"}),
+		join({exe_dir, "..", "tools", "glslang", os_suffix, "glslang"}),
+		join({exe_dir, "..", "tools", "glslang", os_suffix, "glslang.exe"}),
 		"glslang",
 		"glslangValidator",
 	}

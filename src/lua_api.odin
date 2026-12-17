@@ -1,7 +1,10 @@
 package inso
 
 import "base:runtime"
+import "core:fmt"
 import "core:log"
+import "core:math"
+import "core:slice"
 import "core:strings"
 import q "core:container/queue"
 
@@ -107,7 +110,16 @@ lua_classes: [Lua_Class_Type]Lua_Class = {
 luaapi_global_funcs := []Lua_Function {
   { "load_file", luaapi_load_file,
     "any load_file( string filename )",
-    "loads and runs a lua file from the mapset folder, returning whatever it returns." },
+    "loads and runs a lua file from the script's own folder (the mapset folder, or mods/ for custom mods), returning whatever it returns." },
+  { "mod_setting_toggle", luaapi_mod_setting_toggle,
+    "bool mod_setting_toggle( string name, bool default )",
+    "gives a custom mod a checkbox in the mods window and returns its current value. call it once at the top of the script: changing a setting reloads the map, so the value never changes mid-run. map scripts always get the default." },
+  { "mod_setting_slider", luaapi_mod_setting_slider,
+    "float mod_setting_slider( string name, float default, float min, float max, float step = auto )",
+    "gives a custom mod a slider in the mods window and returns its current value. pass step = 1 for whole numbers. works like mod_setting_toggle otherwise." },
+  { "mod_setting_choice", luaapi_mod_setting_choice,
+    "string mod_setting_choice( string name, string default, table choices )",
+    "gives a custom mod a dropdown in the mods window and returns the picked string. choices is a list of strings that has to include the default. works like mod_setting_toggle otherwise." },
   { "get_cursor_pos", luaapi_get_cursor_pos,
     "(float x, float y) get_cursor_pos( void )",
     "the cursor position in playfield (osupx) space." },
@@ -117,6 +129,12 @@ luaapi_global_funcs := []Lua_Function {
   { "set_cursor_layer", luaapi_set_cursor_layer,
     "void set_cursor_layer( Layer layer )",
     "moves the built-in skin cursor (trail, click expand and all) to the given render layer. put it on a captured layer to warp it with the scene, or on Layer.PLATFORM to keep it above post-processing. default is Layer.CURSOR." },
+  { "set_cursor_opacity", luaapi_set_cursor_opacity,
+    "void set_cursor_opacity( float opacity )",
+    "fades the built-in skin cursor and its trail, from 0 (invisible) to 1 (the default). with several mods on, their opacities multiply." },
+  { "set_cursor_size", luaapi_set_cursor_size,
+    "void set_cursor_size( float multiplier )",
+    "scales the built-in skin cursor and its trail on top of the player's own cursor size. default is 1. with several mods on, their multipliers stack." },
   { "controller_is_down", luaapi_controller_is_down,
     "bool controller_is_down( string key )",
     "true if the named gameplay key is held. key is one of \"k1\", \"k2\", \"m1\", \"m2\"." },
@@ -149,9 +167,130 @@ luaapi_global_funcs := []Lua_Function {
     "creates a judgement as if the game had posted it, but no graphic is created and validate_judgement is skipped. an attached hitobject attributes the judgement (per-object callbacks fire, slider combo rules apply) without counting as that object's own final judgement. calling this while a judgement is dispatching (on_judgement/validate_judgement) is an error." },
 }
 
+//////////////////////////////////////////////////////
+// note(isak): global beatmap communication API
+
+luaapi_load_file :: proc "c" (L: ^lua.State) -> i32 {
+    context = lua_scripts.odin_context
+    filename := lua.L_checkstring(L, 1)
+    if !mapset_relative_path_stays_inside(string(filename)) {
+        return lua.L_error(L, "User error - load_file path must stay inside the script's folder: %s", filename)
+    }
+
+    full_path := strings.concatenate({lua_script_of(L).root_folder, string(filename)}, context.temp_allocator)
+    source, read_err := read_entire_file(full_path, context.temp_allocator)
+    if read_err != nil {
+        return lua.L_error(L, "User error - script file not found: %s", strings.clone_to_cstring(full_path, context.temp_allocator))
+    }
+    if lua_load_text_chunk(L, source, full_path) != lua.OK {
+        return i32(lua.error(L))
+    }
+
+    if lua.pcall(L, 0, 1, 0) != lua.OK {
+        return i32(lua.error(L)) // re-raise the loaded script's runtime error instead of eating it
+    }
+    return 1
+}
+
+luaapi_mod_setting_toggle :: proc "c" (L: ^lua.State) -> i32 {
+    context = lua_scripts.odin_context
+    name := _mod_setting_name(L)
+    lua.L_checktype(L, 2, lua.TBOOLEAN)
+
+    value := custom_mod_declare_setting(lua_script_of(L), {
+        name          = name,
+        kind          = .TOGGLE,
+        default_value = 1 if lua_boolean(L, 2) else 0,
+        max           = 1,
+        step          = 1,
+    })
+    lua.pushboolean(L, b32(value != 0))
+    return 1
+}
+
+luaapi_mod_setting_slider :: proc "c" (L: ^lua.State) -> i32 {
+    context = lua_scripts.odin_context
+    name := _mod_setting_name(L)
+    default_value := f64(lua_number(L, 2))
+    min_value := f64(lua_number(L, 3))
+    max_value := f64(lua_number(L, 4))
+
+    // note(isak): written so that NaN fails every check
+    range_is_valid := -MOD_SETTING_RANGE_LIMIT <= min_value && min_value < max_value && max_value <= MOD_SETTING_RANGE_LIMIT
+    if !range_is_valid do return lua.L_argerror(L, 3, "min must be below max, both within +-1e9")
+
+    default_is_valid := min_value <= default_value && default_value <= max_value
+    if !default_is_valid do return lua.L_argerror(L, 2, "the default must be between min and max")
+
+    range := max_value - min_value
+    step := f64(lua.L_optnumber(L, 5, lua.Number(mod_setting_default_step(range))))
+    step_is_valid := math.round(step * MOD_SETTING_UNITS_PER_ONE) >= 1 && step <= range
+    if !step_is_valid do return lua.L_argerror(L, 5, "step must be at least 0.001 and fit between min and max")
+
+    value := custom_mod_declare_setting(lua_script_of(L), {
+        name          = name,
+        kind          = .SLIDER,
+        default_value = default_value,
+        min           = min_value,
+        max           = max_value,
+        step          = step,
+    })
+    lua.pushnumber(L, lua.Number(value))
+    return 1
+}
+
+luaapi_mod_setting_choice :: proc "c" (L: ^lua.State) -> i32 {
+    context = lua_scripts.odin_context
+    name := _mod_setting_name(L)
+    default_choice := lua.L_checkstring(L, 2)
+    lua.L_checktype(L, 3, lua.TTABLE)
+
+    choice_count := int(lua.objlen(L, 3))
+    if choice_count < 1 || choice_count > MAX_MOD_SETTING_CHOICES {
+        return lua.L_argerror(L, 3, fmt.ctprintf("needs a list of 1 to %d choices", MAX_MOD_SETTING_CHOICES))
+    }
+
+    choices := make([]cstring, choice_count, context.temp_allocator)
+    for &choice, i in choices {
+        lua.rawgeti(L, 3, lua.Integer(i + 1))
+        if lua.type(L, -1) != lua.TSTRING do return lua.L_argerror(L, 3, "every choice must be a string")
+        choice = lua.tostring(L, -1)
+        lua.pop(L, 1)
+
+        if len(choice) == 0 || len(choice) > MAX_MOD_SETTING_NAME_LENGTH {
+            return lua.L_argerror(L, 3, fmt.ctprintf("every choice must be 1 to %d characters long", MAX_MOD_SETTING_NAME_LENGTH))
+        }
+        if slice.contains(choices[:i], choice) {
+            return lua.L_argerror(L, 3, fmt.ctprintf("'%s' is in the list twice", choice))
+        }
+    }
+
+    default_index, default_is_valid := slice.linear_search(choices, default_choice)
+    if !default_is_valid do return lua.L_argerror(L, 2, "the default must be one of the choices")
+
+    value := custom_mod_declare_setting(lua_script_of(L), {
+        name          = name,
+        kind          = .CHOICE,
+        default_value = f64(default_index),
+        max           = f64(choice_count - 1),
+        step          = 1,
+        choices       = choices,
+    })
+    lua.pushstring(L, choices[int(value)])
+    return 1
+}
+
+_mod_setting_name :: proc(L: ^lua.State) -> cstring {
+    name := lua.L_checkstring(L, 1)
+    if len(name) == 0 || len(name) > MAX_MOD_SETTING_NAME_LENGTH {
+        lua.L_argerror(L, 1, fmt.ctprintf("name must be 1 to %d characters long", MAX_MOD_SETTING_NAME_LENGTH))
+    }
+    return name
+}
+
 luaapi_judgement_spawn :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    if lua_beatmap.in_judgement_dispatch {
+    context = lua_scripts.odin_context
+    if lua_scripts.in_judgement_dispatch {
         return lua.L_error(L, "judgement_spawn: cannot spawn while a judgement is dispatching (on_judgement/validate_judgement)")
     }
 
@@ -176,14 +315,14 @@ luaapi_judgement_spawn :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 
-// note(isak): trigger_event(name, ...) - fires all callbacks registered under 'name'.
+// note(isak): trigger_event(name, ...) fires all callbacks registered under 'name'.
 // object callbacks receive (object_handle, ...), global callbacks receive (...) only.
 luaapi_trigger_event :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    event_name := lua_string(1)
+    context = lua_scripts.odin_context
+    event_name := lua_string(L, 1)
     n_extra_args := i32(lua.gettop(L)) - 1
 
-    for reg in lua_event_listeners_named(event_name) {
+    for reg in lua_event_listeners_named(lua_script_of(L), event_name) {
         lua.rawgeti(L, lua.REGISTRYINDEX, lua.Integer(reg.callback_ref))
         if !reg.is_global {
             _lua_push_event_target(L, reg.class, reg.handle_key)
@@ -197,17 +336,17 @@ luaapi_trigger_event :: proc "c" (L: ^lua.State) -> i32 {
     return 0
 }
 
-// note(isak): register_global_event(name, fn) - registers a callback not tied to any object.
+// note(isak): register_global_event(name, fn) registers a callback not tied to any object.
 // callback receives only the extra args passed to trigger_event, with no leading self.
 luaapi_register_global_event :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     if !lua.isfunction(L, 2) {
         return lua.L_error(L, "register_global_event: argument 2 must be a function")
     }
-    event_name, name_ref := lua_create_string_ref(1)
+    event_name, name_ref := lua_create_string_ref(L, 1)
     lua.pushvalue(L, 2)
     callback_ref := lua.L_ref(L, lua.REGISTRYINDEX)
-    append(&lua_beatmap.event_registrations, Lua_Event_Registration{
+    append(&lua_script_of(L).event_registrations, Lua_Event_Registration{
         name         = event_name,
         name_ref     = name_ref,
         callback_ref = callback_ref,
@@ -218,10 +357,10 @@ luaapi_register_global_event :: proc "c" (L: ^lua.State) -> i32 {
 
 
 luaapi_schedule_event :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     delay_ms             := f64(lua.L_checknumber(L, 2))
-    event_name, name_ref := lua_create_string_ref(1)
-    lua_schedule(Scheduled_Event{
+    event_name, name_ref := lua_create_string_ref(L, 1)
+    lua_schedule(lua_script_of(L), Scheduled_Event{
         event_name   = event_name,
         name_ref     = name_ref,
         callback_ref = lua.NOREF,
@@ -231,39 +370,14 @@ luaapi_schedule_event :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_schedule_at :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     return _schedule_callback(L, f64(lua.L_checknumber(L, 1)))
 }
 
 luaapi_schedule_after :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     delay_ms := f64(lua.L_checknumber(L, 1))
     return _schedule_callback(L, beatmap_music_time_ms(&game.beatmap) + delay_ms)
-}
-
-//////////////////////////////////////////////////////
-// note(isak): global beatmap communication API
-
-luaapi_load_file :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    filename := lua.L_checkstring(L, 1)
-    if !mapset_relative_path_stays_inside(string(filename)) {
-        return lua.L_error(L, "User error - load_file path must stay inside the mapset folder: %s", filename)
-    }
-
-    full_path := strings.concatenate({game.active_mapset.folder_path, string(filename)}, context.temp_allocator)
-    source, read_err := read_entire_file(full_path, context.temp_allocator)
-    if read_err != nil {
-        return lua.L_error(L, "User error - script file not found: %s", strings.clone_to_cstring(full_path, context.temp_allocator))
-    }
-    if lua_load_text_chunk(L, source, full_path) != lua.OK {
-        return i32(lua.error(L))
-    }
-
-    if lua.pcall(L, 0, 1, 0) != lua.OK {
-        return i32(lua.error(L)) // re-raise the loaded script's runtime error instead of eating it
-    }
-    return 1
 }
 
 luaapi_get_cursor_pos :: proc "c" (L: ^lua.State) -> i32 {
@@ -273,17 +387,27 @@ luaapi_get_cursor_pos :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_set_cursor_visible :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    lua_beatmap.hide_skin_cursor = !lua_boolean(1)
+    context = lua_scripts.odin_context
+    lua_script_of(L).hide_skin_cursor = !lua_boolean(L, 1)
     return 0
 }
 
 luaapi_set_cursor_layer :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    layer_val := int(lua_int(1))
+    context = lua_scripts.odin_context
+    layer_val := int(lua_int(L, 1))
     if layer_val >= 0 && layer_val < layer_slot_count() {
-        lua_beatmap.cursor_layer = Layer_ID(layer_val)
+        lua_script_of(L).cursor_layer = Layer_ID(layer_val)
     }
+    return 0
+}
+
+luaapi_set_cursor_opacity :: proc "c" (L: ^lua.State) -> i32 {
+    lua_script_of(L).cursor_opacity = clamp(f32(lua_number(L, 1)), 0, 1)
+    return 0
+}
+
+luaapi_set_cursor_size :: proc "c" (L: ^lua.State) -> i32 {
+    lua_script_of(L).cursor_size_multiplier = max(f32(lua_number(L, 1)), 0)
     return 0
 }
 
@@ -314,7 +438,7 @@ luaapi_controller_is_up :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_key_is_down :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     scancode, ok := lua_scancode_from_key_arg(L, 1)
     if !ok {
         lua.pushboolean(L, b32(false))
@@ -325,7 +449,7 @@ luaapi_key_is_down :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_key_is_up :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     scancode, ok := lua_scancode_from_key_arg(L, 1)
     if !ok {
         lua.pushboolean(L, b32(false))
@@ -416,6 +540,9 @@ luaapi_hitobject_instance_funcs := []Lua_Function {
   { "get_index", luaapi_hitobject_get_index,
     "int hitobject:get_index( void )",
     "the object's index into the beatmap's hitobject list." },
+  { "get_combo_number", luaapi_hitobject_get_combo_number,
+    "int hitobject:get_combo_number( void )",
+    "the number drawn on the object. every combo starts over from 1." },
   { "get_extra_bits", luaapi_hitobject_get_extra_bits,
     "int hitobject:get_extra_bits( void )",
     "the object's script-defined extra-bits mask used for filtering." },
@@ -539,21 +666,21 @@ luaapi_hitobject_instance_funcs := []Lua_Function {
 // note(isak): hitobjects live as long as the map, and so do their listeners. any number of userdata can
 // point at one hitobject (every fired event pushes a fresh one), so collecting one says nothing about it
 luaapi_hitobject_gc :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^int)lua.L_checkudata(L, 1, lua_classes[.HITOBJECT].name)
     _log_lua_gc(.HITOBJECT, u64(handle^))
     return result
 }
 
 luaapi_hitobject_register_event :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^int)lua.L_checkudata(L, 1, lua_classes[.HITOBJECT].name)
     return _register_event(L, .HITOBJECT, u64(handle^))
 }
 
 luaapi_hitobject_get_at_ms :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    at_ms := lua_int(1)
+    context = lua_scripts.odin_context
+    at_ms := lua_int(L, 1)
     hitobject_index, found := game.active_mapset.hitobject_index_by_ms[int(at_ms)]
     if found {
         lua_create_userdata(L, hitobject_index, lua_classes[.HITOBJECT].name)
@@ -566,8 +693,8 @@ luaapi_hitobject_get_at_ms :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 luaapi_hitobject_get_in_range_ms :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    from_ms, to_ms := lua_int(1), lua_int(2)
+    context = lua_scripts.odin_context
+    from_ms, to_ms := lua_int(L, 1), lua_int(L, 2)
 
     start_index := hitobject_lower_bound_ms(f64(from_ms))
 
@@ -585,7 +712,7 @@ luaapi_hitobject_get_in_range_ms :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 luaapi_hitobject_get_visible :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     state := &game.beatmap.visible_hitobject_state
     count := i32(state.latest_i - state.earliest_i)
 
@@ -602,7 +729,7 @@ luaapi_hitobject_get_visible :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 luaapi_hitobject_get_visible_incl_followpoints :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lo, hi := beatmap_visible_incl_followpoints_bounds(&game.beatmap, beatmap_music_time_ms(&game.beatmap))
 
     lua.createtable(L, max(i32(hi - lo), 0), 0)
@@ -620,8 +747,8 @@ luaapi_hitobject_get_visible_incl_followpoints :: proc "c" (L: ^lua.State) -> (r
 // in the mask must be set (bits & mask == mask); otherwise any shared bit is enough (bits & mask != 0). a zero
 // mask returns an empty list - no criterion was given - rather than matching everything.
 _luaapi_hitobject_collect_by_bits :: proc "c" (L: ^lua.State, require_all: bool) -> i32 {
-    context = lua_beatmap.odin_context
-    mask := u64(lua_int(1))
+    context = lua_scripts.odin_context
+    mask := u64(lua_int(L, 1))
 
     lua.createtable(L, 0, 0)
 
@@ -688,7 +815,7 @@ luaapi_hitobject_unhide :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_hidden_fades :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             hobj.flags |= {.HIDDEN_FADES}
         } else {
             hobj.flags &~= {.HIDDEN_FADES}
@@ -755,7 +882,7 @@ luaapi_hitobject_unhide_followpoint_out :: proc "c" (L: ^lua.State) -> (result: 
 
 luaapi_hitobject_set_snake_in :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             hobj.flags |= {.SLIDER_SNAKE_IN}
         } else {
             hobj.flags &~= {.SLIDER_SNAKE_IN}
@@ -766,7 +893,7 @@ luaapi_hitobject_set_snake_in :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_snake_out :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             hobj.flags |= {.SLIDER_SNAKE_OUT}
         } else {
             hobj.flags &~= {.SLIDER_SNAKE_OUT}
@@ -792,8 +919,8 @@ luaapi_hitobject_get_extra_bits :: proc "c" (L: ^lua.State) -> (result: i32) {
 // note(isak): has_all_bits(mask) - true if every bit in mask is set on this object
 luaapi_hitobject_has_all_bits :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        mask := u64(lua_int(2))
+        context = lua_scripts.odin_context
+        mask := u64(lua_int(L, 2))
         lua.pushboolean(L, b32((hobj.extra_bits & mask) == mask))
         return 1
     })
@@ -802,13 +929,20 @@ luaapi_hitobject_has_all_bits :: proc "c" (L: ^lua.State) -> (result: i32) {
 // note(isak): has_any_bits(mask) - true if at least one bit in mask is set on this object
 luaapi_hitobject_has_any_bits :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        mask := u64(lua_int(2))
+        context = lua_scripts.odin_context
+        mask := u64(lua_int(L, 2))
         lua.pushboolean(L, b32((hobj.extra_bits & mask) != 0))
         return 1
     })
 }
 
+
+luaapi_hitobject_get_combo_number :: proc "c" (L: ^lua.State) -> (result: i32) {
+    return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
+        lua.pushinteger(L, lua.Integer(hobj.combo_number))
+        return 1
+    })
+}
 
 luaapi_hitobject_get_stack_count :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
@@ -834,16 +968,16 @@ luaapi_hitobject_get_pos :: proc "c" (L: ^lua.State) -> (result: i32) {
 luaapi_hitobject_set_pos :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         // note(isak): we forcibly make the translation non-relative. might not keep this?
-        hobj.script_pos_translation.x = f32(lua_number(2)) - hobj.pos.x
-        hobj.script_pos_translation.y = f32(lua_number(3)) - hobj.pos.y
+        hobj.script_pos_translation.x = f32(lua_number(L, 2)) - hobj.pos.x
+        hobj.script_pos_translation.y = f32(lua_number(L, 3)) - hobj.pos.y
         return 0
     })
 }
 
 luaapi_hitobject_set_pos_px :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        osupx := screenspace_to_playfield_osupx({f32(lua_number(2)), f32(lua_number(3))})
+        context = lua_scripts.odin_context
+        osupx := screenspace_to_playfield_osupx({f32(lua_number(L, 2)), f32(lua_number(L, 3))})
         hobj.script_pos_translation = osupx - hobj.pos
         return 0
     })
@@ -857,7 +991,7 @@ luaapi_hitobject_get_start_time :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 luaapi_hitobject_set_start_time :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        hobj.start_time_ms = f64(lua_number(2))
+        hobj.start_time_ms = f64(lua_number(L, 2))
         return 0
     })
 }
@@ -870,7 +1004,7 @@ luaapi_hitobject_get_end_time :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 luaapi_hitobject_set_end_time :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        hobj.end_time_ms = f64(lua_number(2))
+        hobj.end_time_ms = f64(lua_number(L, 2))
         return 0
     })
 }
@@ -884,7 +1018,7 @@ luaapi_hitobject_get_phase :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_clear_drawables :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         hitobject_clear_drawables(hobj)
         return 0
     })
@@ -892,8 +1026,13 @@ luaapi_hitobject_clear_drawables :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_add_element_for_phase :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        phase := Hitobject_Phase(lua_int(2))
+        context = lua_scripts.odin_context
+        phase_index := int(lua_int(L, 2))
+        if phase_index < 0 || phase_index >= len(Hitobject_Phase) {
+            notify_warn("add_element_for_phase: invalid Phase %d", phase_index)
+            return 0
+        }
+        phase := Hitobject_Phase(phase_index)
         el_id := (cast(^Element_ID)lua.L_checkudata(L, 3, lua_classes[.ELEMENT].name))^
 
         if hobj.custom_elements[phase] == nil {
@@ -913,8 +1052,8 @@ luaapi_hitobject_add_element_for_phase :: proc "c" (L: ^lua.State) -> (result: i
 
 luaapi_hitobject_set_slider_element :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        part_index := int(lua_int(2))
+        context = lua_scripts.odin_context
+        part_index := int(lua_int(L, 2))
         if part_index < 0 || part_index >= len(Slider_Part) {
             notify_warn("set_slider_element: invalid SliderPart %d", part_index)
             return 0
@@ -927,7 +1066,7 @@ luaapi_hitobject_set_slider_element :: proc "c" (L: ^lua.State) -> (result: i32)
 
 luaapi_hitobject_get_hit_animation_length :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         hit_anim_len := hobj.custom_hit_animation_len_ms if hobj.custom_hit_animation_len_ms != 0 else OSU_HIT_ANIMATION_LENGTH
         lua.pushnumber(L, lua.Number(hit_anim_len))
         return 1
@@ -936,8 +1075,8 @@ luaapi_hitobject_get_hit_animation_length :: proc "c" (L: ^lua.State) -> (result
 
 luaapi_hitobject_set_hit_animation_length :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        hobj.custom_hit_animation_len_ms = f64(lua_number(2))
+        context = lua_scripts.odin_context
+        hobj.custom_hit_animation_len_ms = f64(lua_number(L, 2))
         return 0
     })
 }
@@ -952,15 +1091,15 @@ luaapi_hitobject_get_preempt :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_preempt :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        hitobject_set_preempt(hobj, f64(lua_number(2)))
+        context = lua_scripts.odin_context
+        hitobject_set_preempt(hobj, f64(lua_number(L, 2)))
         return 0
     })
 }
 
 luaapi_hitobject_get_ar :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         preempt := hobj.custom_preempt_ms if hobj.custom_preempt_ms != 0 else game.beatmap.preempt_ms
         lua.pushnumber(L, lua.Number(convert_preempt_ms_to_approach_rate(preempt)))
         return 1
@@ -969,15 +1108,15 @@ luaapi_hitobject_get_ar :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_ar :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        hitobject_set_preempt(hobj, convert_approach_rate_to_preempt_ms(f64(lua_number(2))))
+        context = lua_scripts.odin_context
+        hitobject_set_preempt(hobj, convert_approach_rate_to_preempt_ms(f64(lua_number(L, 2))))
         return 0
     })
 }
 
 luaapi_hitobject_get_od :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         lua.pushnumber(L, lua.Number(convert_timing_window_to_overall_difficulty(hitobject_timing_windows(hobj))))
         return 1
     })
@@ -985,15 +1124,15 @@ luaapi_hitobject_get_od :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_od :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
-        hitobject_set_timing_windows(hobj, convert_overall_difficulty_to_timing_window(f64(lua_number(2))))
+        context = lua_scripts.odin_context
+        hitobject_set_timing_windows(hobj, convert_overall_difficulty_to_timing_window(f64(lua_number(L, 2))))
         return 0
     })
 }
 
 luaapi_hitobject_get_timing_windows :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         windows := hitobject_timing_windows(hobj)
         lua.pushnumber(L, lua.Number(windows.marvelous))
         lua.pushnumber(L, lua.Number(windows.good))
@@ -1005,12 +1144,12 @@ luaapi_hitobject_get_timing_windows :: proc "c" (L: ^lua.State) -> (result: i32)
 
 luaapi_hitobject_set_timing_windows :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         windows := Timing_Window{
-            marvelous = f64(lua_number(2)),
-            good      = f64(lua_number(3)),
-            ok        = f64(lua_number(4)),
-            miss      = f64(lua_number(5)),
+            marvelous = f64(lua_number(L, 2)),
+            good      = f64(lua_number(L, 3)),
+            ok        = f64(lua_number(L, 4)),
+            miss      = f64(lua_number(L, 5)),
         }
         if !(windows.marvelous <= windows.good && windows.good <= windows.ok && windows.ok <= windows.miss) {
             notify_warn("set_timing_windows: expected marvelous <= good <= ok <= miss, got %v, %v, %v, %v",
@@ -1039,7 +1178,7 @@ luaapi_hitobject_get_cs_radius :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_cs :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        cs := f64(lua_number(2))
+        cs := f64(lua_number(L, 2))
         hobj.custom_radius_osupx = f32((54.4 - 4.48 * cs) * 1.00041)
         return 0
     })
@@ -1047,7 +1186,7 @@ luaapi_hitobject_set_cs :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 luaapi_hitobject_set_cs_radius :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
-        cs_radius := f64(lua_number(2))
+        cs_radius := f64(lua_number(L, 2))
         hobj.custom_radius_osupx = f32(cs_radius)
         return 0
     })
@@ -1082,7 +1221,7 @@ luaapi_hitobject_get_slider_ball_pos :: proc "c" (L: ^lua.State) -> (result: i32
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         pos := hobj.pos
         if hobj.type == .SLIDER {
-            context = lua_beatmap.odin_context
+            context = lua_scripts.odin_context
             path := game.beatmap.slider_paths[hobj.slider_path_index]
             pos = path_calculate_position_at(hobj, beatmap_music_time_ms(&game.beatmap), &path)
         }
@@ -1096,9 +1235,9 @@ luaapi_hitobject_get_slider_ball_pos_at :: proc "c" (L: ^lua.State) -> (result: 
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         pos := hobj.pos
         if hobj.type == .SLIDER {
-            context = lua_beatmap.odin_context
+            context = lua_scripts.odin_context
             path := game.beatmap.slider_paths[hobj.slider_path_index]
-            pos = path_calculate_position_at(hobj, f64(lua_number(2)), &path)
+            pos = path_calculate_position_at(hobj, f64(lua_number(L, 2)), &path)
         }
         lua.pushnumber(L, lua.Number(pos.x))
         lua.pushnumber(L, lua.Number(pos.y))
@@ -1110,7 +1249,7 @@ luaapi_hitobject_get_slider_ball_angle :: proc "c" (L: ^lua.State) -> (result: i
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         angle: f32
         if hobj.type == .SLIDER {
-            context = lua_beatmap.odin_context
+            context = lua_scripts.odin_context
             angle = slider_ball_angle_at(hobj, beatmap_music_time_ms(&game.beatmap))
         }
         lua.pushnumber(L, lua.Number(angle))
@@ -1121,8 +1260,8 @@ luaapi_hitobject_get_slider_ball_angle_at :: proc "c" (L: ^lua.State) -> (result
     return _luaapi_hitobject_get(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         angle: f32
         if hobj.type == .SLIDER {
-            context = lua_beatmap.odin_context
-            angle = slider_ball_angle_at(hobj, f64(lua_number(2)))
+            context = lua_scripts.odin_context
+            angle = slider_ball_angle_at(hobj, f64(lua_number(L, 2)))
         }
         lua.pushnumber(L, lua.Number(angle))
         return 1
@@ -1142,7 +1281,7 @@ luaapi_hitobject_get_slider_follow_circle_radius :: proc "c" (L: ^lua.State) -> 
 luaapi_hitobject_set_slider_follow_circle_radius :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_hitobject_op(L, proc "c" (L: ^lua.State, hobj: ^Hitobject) -> i32 {
         if hobj.type == .SLIDER {
-            hobj.slider_state.follow_circle_radius_mult = f32(lua_number(2))
+            hobj.slider_state.follow_circle_radius_mult = f32(lua_number(L, 2))
         }
         return 0
     })
@@ -1294,24 +1433,32 @@ luaapi_drawable_instance_funcs := []Lua_Function {
 // note(isak): lifetime is owned by the map_expiring_gfx buffer, which destroys the drawable (and its events) 
 // once it passes end_time or has .ACTIVE cleared via destroy()
 luaapi_drawable_gc :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Drawable_Handle)lua.L_checkudata(L, 1, lua_classes[.DRAWABLE].name)
     _log_lua_gc(.DRAWABLE, transmute(u64)handle^)
     return result
 }
 
 luaapi_drawable_register_event :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Drawable_Handle)lua.L_checkudata(L, 1, lua_classes[.DRAWABLE].name)
     return _register_event(L, .DRAWABLE, transmute(u64)handle^)
 }
 
+_lua_layer_or_fallback :: proc(layer: lua.Integer, fallback: Layer_ID) -> Layer_ID {
+    if layer < 0 || int(layer) >= layer_slot_count() {
+        notify_warn("lua: invalid Layer %d", int(layer))
+        return fallback
+    }
+    return Layer_ID(layer)
+}
+
 luaapi_drawable_new :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     element_id: Element_ID
     if lua.type(L, 1) == lua.TSTRING {
-        tex_name := lua_string(1)
+        tex_name := lua_string(L, 1)
         tex_id, found := mapset_texture_slot(tex_name)
         if !found {
             log.warn("User error - texture not found:", tex_name)
@@ -1325,7 +1472,7 @@ luaapi_drawable_new :: proc "c" (L: ^lua.State) -> (result: i32) {
 
     start_time := f64(lua.L_optnumber(L, 2, 0))
     end_time   := f64(lua.L_optnumber(L, 3, 0))
-    layer      := Layer_ID(lua.L_optnumber(L, 4, 0)) // note(isak): default is .BACKGROUND
+    layer      := _lua_layer_or_fallback(lua.L_optinteger(L, 4, 0), fallback = layer_id(.BACKGROUND))
     
     handle := cast(^Drawable_Handle)lua.newuserdata(L, size_of(Drawable_Handle))
     handle^ = drawable_new_expiring(&game.beatmap.map_expiring_gfx, {
@@ -1349,7 +1496,7 @@ luaapi_drawable_new :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 
 luaapi_drawable_clone :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     
     handle := cast(^Drawable_Handle)lua.L_checkudata(L, 1, lua_classes[.DRAWABLE].name)
     d, found := slotmap.get(&game.beatmap.drawables, handle^)
@@ -1367,7 +1514,7 @@ luaapi_drawable_clone :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 _lua_resolve_drawable :: proc "c" (L: ^lua.State) -> (^Drawable, bool) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Drawable_Handle)lua.L_checkudata(L, 1, lua_classes[.DRAWABLE].name)
     return slotmap.get(&game.beatmap.drawables, handle^)
 }
@@ -1389,14 +1536,15 @@ _luaapi_drawable_get :: proc "c" (L: ^lua.State, op: proc "c" (L: ^lua.State, d:
 
 luaapi_drawable_set_layer :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.layer = Layer_ID(lua_int(2))
+        context = lua_scripts.odin_context
+        d.layer = _lua_layer_or_fallback(lua_int(L, 2), fallback = d.layer)
         return 0
     })
 }
 
 luaapi_drawable_set_fullscreen :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             d.flags += {.FULLSCREEN}
         } else {
             d.flags -= {.FULLSCREEN}
@@ -1406,7 +1554,7 @@ luaapi_drawable_set_fullscreen :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 luaapi_drawable_set_beat_pulse :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             d.flags += {.BEAT_PULSE}
         } else {
             d.flags -= {.BEAT_PULSE}
@@ -1416,7 +1564,7 @@ luaapi_drawable_set_beat_pulse :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 luaapi_drawable_set_loop_animation :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             d.flags += {.LOOP_ANIMATION}
         } else {
             d.flags -= {.LOOP_ANIMATION}
@@ -1426,7 +1574,7 @@ luaapi_drawable_set_loop_animation :: proc "c" (L: ^lua.State) -> (result: i32) 
 }
 luaapi_drawable_set_hitobject_dim :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             d.flags += {.HITOBJECT_DIM}
         } else {
             d.flags -= {.HITOBJECT_DIM}
@@ -1436,69 +1584,69 @@ luaapi_drawable_set_hitobject_dim :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 luaapi_drawable_set_pos :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        x, y := lua_number(2), lua_number(3)
+        x, y := lua_number(L, 2), lua_number(L, 3)
         d.pos = vec2{f32(x), f32(y)}
         return 0
     })
 }
 luaapi_drawable_set_pos_px :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        context = lua_beatmap.odin_context
-        d.pos = screenspace_to_playfield_osupx({f32(lua_number(2)), f32(lua_number(3))})
+        context = lua_scripts.odin_context
+        d.pos = screenspace_to_playfield_osupx({f32(lua_number(L, 2)), f32(lua_number(L, 3))})
         return 0
     })
 }
 luaapi_drawable_set_size :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        w, h := lua_number(2), lua_number(3)
+        w, h := lua_number(L, 2), lua_number(L, 3)
         d.size = vec2{f32(w), f32(h)}
         return 0
     })
 }
 luaapi_drawable_set_size_px :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.size = vec2{f32(lua_number(2)), f32(lua_number(3))} / playfield_px_per_osupx()
+        d.size = vec2{f32(lua_number(L, 2)), f32(lua_number(L, 3))} / playfield_px_per_osupx()
         return 0
     })
 }
 luaapi_drawable_set_anchor :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        val := lua_int(2)
+        val := lua_int(L, 2)
         d.anchor = Layout_Anchor(val)
         return 0
     })
 }
 luaapi_drawable_set_color :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.color = color_from_pixel(u32(lua_int(2)))
+        d.color = color_from_pixel(u32(lua_int(L, 2)))
         return 0
     })
 }
 luaapi_drawable_set_start_time :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.start_time_ms = f64(lua_number(2))
+        d.start_time_ms = f64(lua_number(L, 2))
         return 0
     })
 }
 luaapi_drawable_set_end_time :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.end_time_ms = f64(lua_number(2))
+        d.end_time_ms = f64(lua_number(L, 2))
         return 0
     })
 }
 luaapi_drawable_set_time :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.start_time_ms, d.end_time_ms = f64(lua_number(2)), f64(lua_number(3))
+        d.start_time_ms, d.end_time_ms = f64(lua_number(L, 2)), f64(lua_number(L, 3))
         return 0
     })
 }
 
 luaapi_drawable_set_uv :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        x := f32(lua_number(2))
-        y := f32(lua_number(3))
-        w := f32(lua_number(4))
-        h := f32(lua_number(5))
+        x := f32(lua_number(L, 2))
+        y := f32(lua_number(L, 3))
+        w := f32(lua_number(L, 4))
+        h := f32(lua_number(L, 5))
         d.uv = {x, y, w, h}
         return 0
     })
@@ -1512,7 +1660,7 @@ luaapi_drawable_get_uv_angle :: proc "c" (L: ^lua.State) -> i32 {
 }
 luaapi_drawable_set_uv_angle :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.uv_angle_rad = f32(lua_number(2))
+        d.uv_angle_rad = f32(lua_number(L, 2))
         return 0
     })
 }
@@ -1597,19 +1745,19 @@ luaapi_drawable_get_animation_rate :: proc "c" (L: ^lua.State) -> i32 {
 }
 luaapi_drawable_set_vel :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.vel = vec2{f32(lua_number(2)), f32(lua_number(3))}
+        d.vel = vec2{f32(lua_number(L, 2)), f32(lua_number(L, 3))}
         return 0
     })
 }
 luaapi_drawable_set_accel :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.accel = vec2{f32(lua_number(2)), f32(lua_number(3))}
+        d.accel = vec2{f32(lua_number(L, 2)), f32(lua_number(L, 3))}
         return 0
     })
 }
 luaapi_drawable_set_animation_rate :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.animation_rate = f64(lua_number(2))
+        d.animation_rate = f64(lua_number(L, 2))
         return 0
     })
 }
@@ -1621,13 +1769,13 @@ luaapi_drawable_get_angle :: proc "c" (L: ^lua.State) -> i32 {
 }
 luaapi_drawable_set_angle :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.angle_rad = f32(lua_number(2))
+        d.angle_rad = f32(lua_number(L, 2))
         return 0
     })
 }
 luaapi_drawable_set_angle_vel :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        d.angle_vel = f32(lua_number(2))
+        d.angle_vel = f32(lua_number(L, 2))
         return 0
     })
 }
@@ -1645,7 +1793,7 @@ luaapi_drawable_set_element :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 luaapi_drawable_set_animation :: proc "c" (L: ^lua.State) -> (result: i32) {
     return _luaapi_drawable_op(L, proc "c" (L: ^lua.State, d: ^Drawable) -> i32 {
-        context = lua_beatmap.odin_context
+        context = lua_scripts.odin_context
         handle := cast(^Script_Animation_List)lua.L_checkudata(L, 2, lua_classes[.ANIMATION].name)
         d.animation_list = handle.id
         return 0
@@ -1717,18 +1865,18 @@ luaapi_element_instance_funcs := []Lua_Function {
 
 // note(isak): elements are append-only for the map's lifetime, same story as luaapi_hitobject_gc
 luaapi_element_gc :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     _log_lua_gc(.ELEMENT, u64(handle^))
     return result
 }
 
 luaapi_element_new :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     tex := builtin_texture(.WHITE)
     if lua.type(L, 1) == lua.TSTRING {
-        tex_name := lua_string(1)
+        tex_name := lua_string(L, 1)
         tex_id, found := mapset_texture_slot(tex_name)
         if !found {
             log.warn("User error - texture not found:", tex_name)
@@ -1751,7 +1899,7 @@ luaapi_element_new :: proc "c" (L: ^lua.State) -> (result: i32) {
 
 
 luaapi_element_clone :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(userdata^)
 
@@ -1771,16 +1919,16 @@ luaapi_element_clone :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 luaapi_element_register_event :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     return _register_event(L, .ELEMENT, u64(handle^))
 }
 
 luaapi_element_set_tex :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(userdata^)
-    tex_name := lua_string(2)
+    tex_name := lua_string(L, 2)
     tex_id, found := mapset_texture_slot(tex_name)
     
     if found {
@@ -1792,30 +1940,30 @@ luaapi_element_set_tex :: proc "c" (L: ^lua.State) -> (result: i32) {
         log.warn("User error - texture not found:", tex_name)
         notify_warn("lua: Element:set_tex texture not found '%s'", tex_name)
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 // element:set_uv(x, y, w, h) - UV sub-rect in [0,1] space; picks a region of the texture
 luaapi_element_set_uv :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(userdata^)
-    x := f32(lua_number(2))
-    y := f32(lua_number(3))
-    w := f32(lua_number(4))
-    h := f32(lua_number(5))
+    x := f32(lua_number(L, 2))
+    y := f32(lua_number(L, 3))
+    w := f32(lua_number(L, 4))
+    h := f32(lua_number(L, 5))
     if el_id < game.beatmap.elements.len {
         el := q.get_ptr(&game.beatmap.elements, el_id)
         el.uv = {x, y, w, h}
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_element_set_shader :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(userdata^)
-    shader_name := lua_string(2)
+    shader_name := lua_string(L, 2)
     shader_id, found := mapset_pipeline_slot(shader_name)
     
     if found {
@@ -1827,25 +1975,25 @@ luaapi_element_set_shader :: proc "c" (L: ^lua.State) -> (result: i32) {
         log.warn("User error - pipeline not found:", shader_name)
         notify_warn("lua: Element:set_shader pipeline not found '%s'", shader_name)
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_element_set_premultiplied :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(userdata^)
     if el_id < game.beatmap.elements.len {
         el := q.get_ptr(&game.beatmap.elements, el_id)
-        el.shader = builtin_pipeline_slot(.QUAD_PREMULTIPLIED_OVER if lua_boolean(2) else .QUAD)
+        el.shader = builtin_pipeline_slot(.QUAD_PREMULTIPLIED_OVER if lua_boolean(L, 2) else .QUAD)
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_element_set_render_target :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(userdata^)
-    name := lua_string(2)
+    name := lua_string(L, 2)
     fb, found := mapset_render_target_fb(name)
 
     if found {
@@ -1857,11 +2005,11 @@ luaapi_element_set_render_target :: proc "c" (L: ^lua.State) -> (result: i32) {
         log.warn("User error - render target not found:", name)
         notify_warn("lua: Element:set_render_target render target not found '%s'", name)
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_element_set_animation :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     list := cast(^Script_Animation_List)lua.L_checkudata(L, 2, lua_classes[.ANIMATION].name)
     el_id := uint(handle^)
@@ -1870,7 +2018,7 @@ luaapi_element_set_animation :: proc "c" (L: ^lua.State) -> (result: i32) {
         el := q.get_ptr(&game.beatmap.elements, el_id)
         el.animation_list = list.id
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 MAX_MESH_VERTEX_COUNT :: 1 << 24
@@ -1879,17 +2027,17 @@ MAX_MESH_VERTEX_COUNT :: 1 << 24
 // marks the element as mesh-drawn: the vertex shader receives geometry from the named SSBO
 // bound at VERTEX_BUFFER (binding 1), not from the quad batch.
 luaapi_element_set_mesh :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     el_id := uint(handle^)
-    buffer_name  := lua_string(2)
+    buffer_name  := lua_string(L, 2)
     vertex_count := int(lua.L_optinteger(L, 3, 0))
 
     buf, found := mapset_buffer(buffer_name)
     if !found {
         log.warn("User error - buffer not found:", buffer_name)
         notify_warn("lua: Element:set_mesh buffer not found '%s'", buffer_name)
-        return lua_return_self()
+        return lua_return_self(L)
     }
     // note(isak): mesh buffers loaded from a model are packed Mesh_Vertex, so a caller that
     // omits the count (or passes <= 0) gets the whole buffer's worth of vertices. explicit counts
@@ -1905,24 +2053,24 @@ luaapi_element_set_mesh :: proc "c" (L: ^lua.State) -> (result: i32) {
         el.ssbo_size       = buf.size
         el.index_count     = u32(vertex_count)
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_element_use_combo_color :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     userdata := cast(^Element_ID)lua.L_checkudata(L, 1, lua_classes[.ELEMENT].name)
     
     el_id := uint(userdata^)
     if el_id < game.beatmap.elements.len {
         el := q.get_ptr(&game.beatmap.elements, el_id)
 
-        if lua_boolean(2) {
+        if lua_boolean(L, 2) {
             el.flags |= {.USE_COMBO_COLOR}
         } else {
             el.flags &~= {.USE_COMBO_COLOR}
         }
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 //////////////////////////////////////////////////////
@@ -2011,7 +2159,7 @@ _lua_animation_list_for_append :: proc(L: ^lua.State) -> ^Animation_List {
 }
 
 luaapi_animation_new :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     q.append(&game.beatmap.animation_lists, Animation_List{
         at          = game.beatmap.animations.len,
@@ -2023,29 +2171,29 @@ luaapi_animation_new :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_animation_set_time_domain :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list(L)
     list.time_domain = _lua_check_time_domain(L, 2)
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_set_loop_period :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list(L)
-    list.loop_period_ms = f64(lua_number(2))
-    return lua_return_self()
+    list.loop_period_ms = f64(lua_number(L, 2))
+    return lua_return_self(L)
 }
 
 luaapi_animation_move :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     
     list := _lua_animation_list_for_append(L)
     
-    start, end     := lua_number(2), lua_number(3)
-    from_x, from_y := lua_number(4), lua_number(5)
-    to_x, to_y     := lua_number(6), lua_number(7)
+    start, end     := lua_number(L, 2), lua_number(L, 3)
+    from_x, from_y := lua_number(L, 4), lua_number(L, 5)
+    to_x, to_y     := lua_number(L, 6), lua_number(L, 7)
     tween          := Tween(lua.L_optinteger(L, 8, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Translate{
         tween      = tween,
@@ -2054,16 +2202,16 @@ luaapi_animation_move :: proc "c" (L: ^lua.State) -> i32 {
         start_pos  = {f32(from_x), f32(from_y)},
         end_pos    = {f32(to_x), f32(to_y)}
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_move_x :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list_for_append(L)
 
-    start, end := lua_number(2), lua_number(3)
-    from, to   := f32(lua_number(4)), f32(lua_number(5))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := f32(lua_number(L, 4)), f32(lua_number(L, 5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Translate_X{
         tween      = tween,
@@ -2072,16 +2220,16 @@ luaapi_animation_move_x :: proc "c" (L: ^lua.State) -> i32 {
         start_x    = from,
         end_x      = to,
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_move_y :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list_for_append(L)
 
-    start, end := lua_number(2), lua_number(3)
-    from, to   := f32(lua_number(4)), f32(lua_number(5))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := f32(lua_number(L, 4)), f32(lua_number(L, 5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Translate_Y{
         tween      = tween,
@@ -2090,17 +2238,17 @@ luaapi_animation_move_y :: proc "c" (L: ^lua.State) -> i32 {
         start_y    = from,
         end_y      = to,
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_scale :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     
     list := _lua_animation_list_for_append(L)
     
-    start, end := lua_number(2), lua_number(3)
-    from       := vec2{f32(lua_number(4)), f32(lua_number(5))}
-    to         := vec2{f32(lua_number(6)), f32(lua_number(7))}
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from       := vec2{f32(lua_number(L, 4)), f32(lua_number(L, 5))}
+    to         := vec2{f32(lua_number(L, 6)), f32(lua_number(L, 7))}
     tween      := Tween(lua.L_optinteger(L, 8, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Scale{
         tween       = tween,
@@ -2109,16 +2257,16 @@ luaapi_animation_scale :: proc "c" (L: ^lua.State) -> i32 {
         start_scale = from,
         end_scale   = to,
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_scale_x :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list_for_append(L)
 
-    start, end := lua_number(2), lua_number(3)
-    from, to   := f32(lua_number(4)), f32(lua_number(5))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := f32(lua_number(L, 4)), f32(lua_number(L, 5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Scale_X{
         tween         = tween,
@@ -2127,16 +2275,16 @@ luaapi_animation_scale_x :: proc "c" (L: ^lua.State) -> i32 {
         start_scale_x = from,
         end_scale_x   = to,
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_scale_y :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list_for_append(L)
 
-    start, end := lua_number(2), lua_number(3)
-    from, to   := f32(lua_number(4)), f32(lua_number(5))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := f32(lua_number(L, 4)), f32(lua_number(L, 5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Scale_Y{
         tween         = tween,
@@ -2145,16 +2293,16 @@ luaapi_animation_scale_y :: proc "c" (L: ^lua.State) -> i32 {
         start_scale_y = from,
         end_scale_y   = to,
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_rotate :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     
     list := _lua_animation_list_for_append(L)
     
-    start, end := lua_number(2), lua_number(3)
-    from, to   := f32(lua_number(4)), f32(lua_number(5))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := f32(lua_number(L, 4)), f32(lua_number(L, 5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Rotate{
         tween       = tween,
@@ -2163,16 +2311,16 @@ luaapi_animation_rotate :: proc "c" (L: ^lua.State) -> i32 {
         start_angle = from,
         end_angle   = to
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_color :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     
     list := _lua_animation_list_for_append(L)
     
-    start, end := lua_number(2), lua_number(3)
-    from, to   := color_from_pixel(u32(lua_int(4))), color_from_pixel(u32(lua_int(5)))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := color_from_pixel(u32(lua_int(L, 4))), color_from_pixel(u32(lua_int(L, 5)))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Color{
         tween       = tween,
@@ -2181,16 +2329,16 @@ luaapi_animation_color :: proc "c" (L: ^lua.State) -> i32 {
         start_color = from,
         end_color   = to
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 luaapi_animation_alpha :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     
     list := _lua_animation_list_for_append(L)
     
-    start, end := lua_number(2), lua_number(3)
-    from, to   := f32(lua_number(4)), f32(lua_number(5))
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    from, to   := f32(lua_number(L, 4)), f32(lua_number(L, 5))
     tween      := Tween(lua.L_optinteger(L, 6, 0))
     animation_list_insert_by_start_time(&game.beatmap.animations, list, Animation_Alpha{
         tween       = tween,
@@ -2199,18 +2347,18 @@ luaapi_animation_alpha :: proc "c" (L: ^lua.State) -> i32 {
         start_alpha = from,
         end_alpha   = to
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 // anim:texture(start, end, tex_name [, layer])
 // note(isak): layer is optional; defaults to 0. use for manually picking a frame in a texture array.
 luaapi_animation_texture :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list_for_append(L)
 
-    start, end := lua_number(2), lua_number(3)
-    tex_name := lua_string(4)
+    start, end := lua_number(L, 2), lua_number(L, 3)
+    tex_name := lua_string(L, 4)
     layer := f32(lua.L_optnumber(L, 5, 0))
     tex_id, found := mapset_texture_slot(tex_name)
     if !found {
@@ -2225,26 +2373,26 @@ luaapi_animation_texture :: proc "c" (L: ^lua.State) -> i32 {
         texture_id = tex_id,
         layer      = layer,
     })
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 // anim:frames(start, end, tex_name)
 // note(isak): distributes all layers of a texture array as evenly-spaced Animation_Texture keyframes
 // over [start, end]. start/end are normalized to [0,1] (drawable lifetime).
 luaapi_animation_frames :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
 
     list := _lua_animation_list_for_append(L)
 
-    start    := f64(lua_number(2))
-    end      := f64(lua_number(3))
-    tex_name := lua_string(4)
+    start    := f64(lua_number(L, 2))
+    end      := f64(lua_number(L, 3))
+    tex_name := lua_string(L, 4)
 
     tex_slot, found := game.active_mapset.texture_slot_by_name[to_forward_slash(tex_name)]
     if !found {
         log.warn("User error - texture not found:", tex_name)
         notify_warn("lua: Animation:frames texture not found '%s'", tex_name)
-        return lua_return_self()
+        return lua_return_self(L)
     }
 
     tex    := q.get_ptr(&game.active_mapset.textures, tex_slot)
@@ -2263,7 +2411,7 @@ luaapi_animation_frames :: proc "c" (L: ^lua.State) -> i32 {
             layer      = f32(frame),
         })
     }
-    return lua_return_self()
+    return lua_return_self(L)
 }
 
 //////////////////////////////////////////////////////
@@ -2292,8 +2440,8 @@ luaapi_buffer_instance_funcs := []Lua_Function {
 
 // Buffer.get(name) -> Buffer
 luaapi_buffer_get :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    name := lua_string(1)
+    context = lua_scripts.odin_context
+    name := lua_string(L, 1)
     _, found := mapset_buffer(name)
     if !found {
         log.warn("User error - buffer not found:", name)
@@ -2307,9 +2455,9 @@ luaapi_buffer_get :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_buffer_bind :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     slot_index := cast(^u32)lua.L_checkudata(L, 1, lua_classes[.BUFFER].name)
-    user_slot  := int(lua_int(2))
+    user_slot  := int(lua_int(L, 2))
     if user_slot < 0 || user_slot >= USER_SSBO_SLOT_COUNT {
         return lua.L_error(L, "Buffer:bind: user_slot must be 0-%d", i32(USER_SSBO_SLOT_COUNT - 1))
     }
@@ -2321,9 +2469,9 @@ luaapi_buffer_bind :: proc "c" (L: ^lua.State) -> i32 {
 
 // buffer:write_f32s(byte_offset, val, ...) -- write one or more f32s at byte_offset
 luaapi_buffer_write_f32s :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     slot_index  := cast(^u32)lua.L_checkudata(L, 1, lua_classes[.BUFFER].name)
-    byte_offset := int(lua_int(2))
+    byte_offset := int(lua_int(L, 2))
     n_args      := int(lua.gettop(L))
 
     buf := q.get_ptr(&game.active_mapset.buffers, uint(slot_index^))
@@ -2355,9 +2503,9 @@ luaapi_buffer_write_f32s :: proc "c" (L: ^lua.State) -> i32 {
 
 // buffer:write_vec4(vec4_index, x, y, z, w) -- write 4 floats at vec4_index * 16 bytes
 luaapi_buffer_write_vec4 :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     slot_index := cast(^u32)lua.L_checkudata(L, 1, lua_classes[.BUFFER].name)
-    vec_index  := int(lua_int(2))
+    vec_index  := int(lua_int(L, 2))
     if vec_index < 0 {
         return lua.L_error(L, "Buffer:write_vec4: vec4_index must be >= 0")
     }
@@ -2381,7 +2529,7 @@ luaapi_buffer_write_vec4 :: proc "c" (L: ^lua.State) -> i32 {
 
 // buffer:size() -> int
 luaapi_buffer_size :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     slot_index := cast(^u32)lua.L_checkudata(L, 1, lua_classes[.BUFFER].name)
     buf := q.get_ptr(&game.active_mapset.buffers, uint(slot_index^))
     lua.pushinteger(L, lua.Integer(buf.size))
@@ -2409,8 +2557,8 @@ luaapi_sound_instance_funcs := []Lua_Function {
 
 // Sound.play(name, volume=1.0, pan=0.0)
 luaapi_sound_play :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    name   := lua_string(1)
+    context = lua_scripts.odin_context
+    name   := lua_string(L, 1)
     volume := clamp(f32(lua.L_optnumber(L, 2, 1.0)), 0, 1)
     pan    := f32(lua.L_optnumber(L, 3, 0.0))
 
@@ -2426,8 +2574,8 @@ luaapi_sound_play :: proc "c" (L: ^lua.State) -> i32 {
 
 // Sound.play_loop(name, volume=1.0) -> handle
 luaapi_sound_play_loop :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    name   := lua_string(1)
+    context = lua_scripts.odin_context
+    name   := lua_string(L, 1)
     volume := clamp(f32(lua.L_optnumber(L, 2, 1.0)), 0, 1)
 
     sample, found := mapset_sample(name)
@@ -2442,7 +2590,7 @@ luaapi_sound_play_loop :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_sound_stop :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^slotmap.Handle)lua.L_checkudata(L, 1, lua_classes[.SOUND].name)
     game_sound_stop(handle^)
     handle^ = {}
@@ -2450,7 +2598,7 @@ luaapi_sound_stop :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_sound_gc :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     handle := cast(^slotmap.Handle)lua.L_checkudata(L, 1, lua_classes[.SOUND].name)
     _log_lua_gc(.SOUND, transmute(u64)handle^)
     if game_sound_is_playing(handle^) {
@@ -2489,6 +2637,9 @@ luaapi_beatmap_static_funcs := []Lua_Function {
   { "is_paused", luaapi_beatmap_is_paused,
     "bool Beatmap.is_paused( void )",
     "true if playback is currently paused." },
+  { "set_playback_rate", luaapi_beatmap_set_playback_rate,
+    "void Beatmap.set_playback_rate( float rate, bool shift_pitch = false )",
+    "sets how fast the map and its music play. 1 is normal speed. multiplies with half time, double time and other mods, and the total stays between 0.05 and 50. the music keeps its pitch unless shift_pitch is true. can be called every frame to ramp the speed, and resets when the map reloads. ignored on tournament clients." },
   { "add_layer", luaapi_beatmap_add_layer,
     "int Beatmap.add_layer( string name, { Layer anchor = Layer.HITOBJECTS, bool above = true } )",
     "declares a custom render layer positioned relative to a built-in anchor, returning its id. pass the id anywhere a Layer is taken (Drawable.new, set_cursor_layer, capture_layers, add_post_pass after). above=true draws it just after the anchor, false just before; ties among layers on the same anchor resolve in declaration order. capture it with capture_layers to route its drawables through a render target. declare these in on_init." },
@@ -2537,59 +2688,76 @@ luaapi_beatmap_static_funcs := []Lua_Function {
 }
 
 luaapi_beatmap_get_music_time_ms :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(beatmap_music_time_ms(&game.beatmap)))
     return 1
 }
 
 luaapi_beatmap_get_length_ms :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(game.beatmap.length_ms))
     return 1
 }
 
 luaapi_beatmap_get_bpm :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     tp := game.active_map.timing_points[game.beatmap.current_timing_point_index_uninherited]
     lua.pushnumber(L, lua.Number(60000 / max(tp.beat_length, 1)))
     return 1
 }
 
 luaapi_beatmap_get_beat_length_ms :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     tp := game.active_map.timing_points[game.beatmap.current_timing_point_index_uninherited]
     lua.pushnumber(L, lua.Number(tp.beat_length))
     return 1
 }
 
 luaapi_beatmap_get_beat_proximity :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     at_time_ms := f64(lua.L_optnumber(L, 1, lua.Number(beatmap_music_time_ms(&game.beatmap))))
     lua.pushnumber(L, lua.Number(beat_proximity_factor(at_time_ms)))
     return 1
 }
 
 luaapi_beatmap_get_ar_ms :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(game.beatmap.preempt_ms))
     return 1
 }
 
 luaapi_beatmap_get_cs_osupx :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(game.beatmap.circle_radius_osupx))
     return 1
 }
 
 luaapi_beatmap_is_paused :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushboolean(L, b32(game.paused))
     return 1
 }
 
+luaapi_beatmap_set_playback_rate :: proc "c" (L: ^lua.State) -> i32 {
+    context = lua_scripts.odin_context
+    rate := f32(lua_number(L, 1))
+    shifts_pitch := bool(lua_boolean(L, 2))
+    is_positive := rate > 0
+    if !is_positive {
+        return lua.L_error(L, "Beatmap.set_playback_rate: rate must be above 0")
+    }
+
+    script := lua_script_of(L)
+    if script.playback_rate == rate && script.playback_rate_shifts_pitch == shifts_pitch do return 0
+    script.playback_rate = rate
+    script.playback_rate_shifts_pitch = shifts_pitch
+    time_rate_recompute()
+    return 0
+}
+
 luaapi_beatmap_set_skin_override :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    name := lua_string(1)
+    context = lua_scripts.odin_context
+    name := lua_string(L, 1)
 
     index, found := skin_reference_find_by_name(name)
     if !found {
@@ -2603,16 +2771,16 @@ luaapi_beatmap_set_skin_override :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_clear_skin_override :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     skin_clear_override()
     return 0
 }
 
 luaapi_beatmap_add_layer :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     mapset := game.active_mapset
 
-    name := lua_string(1)
+    name := lua_string(L, 1)
 
     anchor := Layer.HITOBJECTS
     above  := true
@@ -2651,8 +2819,8 @@ luaapi_beatmap_add_layer :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_capture_layers :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    name := lua_string(1)
+    context = lua_scripts.odin_context
+    name := lua_string(L, 1)
     fb, found := mapset_render_target_fb(name)
     if !found {
         notify_warn("lua: Beatmap.capture_layers render target not found '%s'", name)
@@ -2673,7 +2841,7 @@ luaapi_beatmap_capture_layers :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_free_layers :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.L_checktype(L, 1, lua.TTABLE)
     count := int(lua.objlen(L, 1))
     for i in 1..=count {
@@ -2688,7 +2856,7 @@ luaapi_beatmap_free_layers :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_add_post_pass :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.L_checktype(L, 1, lua.TTABLE)
     mapset := game.active_mapset
 
@@ -2778,8 +2946,8 @@ luaapi_beatmap_add_post_pass :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_remove_post_pass :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    slot := u32(lua_int(1))
+    context = lua_scripts.odin_context
+    slot := u32(lua_int(L, 1))
     if !mapset_remove_post_pass(game.active_mapset, slot) {
         notify_warn("lua: Beatmap.remove_post_pass no pass with id %d", slot)
     }
@@ -2787,25 +2955,25 @@ luaapi_beatmap_remove_post_pass :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_get_accuracy :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(score_accuracy(&game.beatmap.score)))
     return 1
 }
 
 luaapi_beatmap_get_combo :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushinteger(L, lua.Integer(game.beatmap.score.combo))
     return 1
 }
 
 luaapi_beatmap_get_max_combo :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushinteger(L, lua.Integer(game.beatmap.score.max_combo))
     return 1
 }
 
 luaapi_beatmap_get_hit_counts :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     score := &game.beatmap.score
     lua.pushinteger(L, lua.Integer(score.hit_counts[.MARVELOUS]))
     lua.pushinteger(L, lua.Integer(score.hit_counts[.GOOD]))
@@ -2815,19 +2983,19 @@ luaapi_beatmap_get_hit_counts :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_get_unstable_rate :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(score_hit_error_stats().unstable_rate))
     return 1
 }
 
 luaapi_beatmap_get_hit_error_mean :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(score_hit_error_stats().mean))
     return 1
 }
 
 luaapi_beatmap_get_timing_windows :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     windows := game.beatmap.timing_windows
     lua.pushnumber(L, lua.Number(windows.marvelous))
     lua.pushnumber(L, lua.Number(windows.good))
@@ -2837,12 +3005,12 @@ luaapi_beatmap_get_timing_windows :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_beatmap_set_timing_windows :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     windows := Timing_Window{
-        marvelous = f64(lua_number(1)),
-        good      = f64(lua_number(2)),
-        ok        = f64(lua_number(3)),
-        miss      = f64(lua_number(4)),
+        marvelous = f64(lua_number(L, 1)),
+        good      = f64(lua_number(L, 2)),
+        ok        = f64(lua_number(L, 3)),
+        miss      = f64(lua_number(L, 4)),
     }
 
     if !(windows.marvelous <= windows.good && windows.good <= windows.ok && windows.ok <= windows.miss) {
@@ -2872,14 +3040,14 @@ luaapi_color_static_funcs := []Lua_Function {
 }
 
 luaapi_color_rgb :: proc "c" (L: ^lua.State) -> (result: i32) {
-    r, g, b := lua_int(1), lua_int(2), lua_int(3)
+    r, g, b := lua_int(L, 1), lua_int(L, 2), lua_int(L, 3)
     color := Color{u8(min(r, 255)),u8(min(g, 255)),u8(min(b, 255)),255}
     lua.pushinteger(L, lua.Integer(color_to_pixel_u8(color)))
     return 1
 }
 
 luaapi_color_rgba :: proc "c" (L: ^lua.State) -> (result: i32) {
-    r, g, b, a := lua_int(1), lua_int(2), lua_int(3), lua_int(4)
+    r, g, b, a := lua_int(L, 1), lua_int(L, 2), lua_int(L, 3), lua_int(L, 4)
     color := Color{u8(min(r, 255)),u8(min(g, 255)),u8(min(b, 255)),u8(min(a, 255))}
     lua.pushinteger(L, lua.Integer(color_to_pixel_u8(color)))
     return 1
@@ -2914,49 +3082,49 @@ luaapi_playfield_static_funcs := []Lua_Function {
 }
 
 luaapi_playfield_set_translation :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_translation_osupx = {f32(lua.L_checknumber(L, 1)), f32(lua.L_checknumber(L, 2))}
     game.playfield_dirty_transform = true
     return 0
 }
 
 luaapi_playfield_set_scale :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_scale = f32(lua.L_checknumber(L, 1))
     game.playfield_dirty_transform = true
     return 0
 }
 
 luaapi_playfield_set_rotation :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_rotation_rad = f32(lua.L_checknumber(L, 1))
     game.playfield_dirty_transform = true
     return 0
 }
 
 luaapi_playfield_set_rotation_anchor :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_rotation_anchor_osupx = {f32(lua.L_checknumber(L, 1)), f32(lua.L_checknumber(L, 2))}
     game.playfield_dirty_transform = true
     return 0
 }
 
 luaapi_playfield_translate :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_translation_osupx += {f32(lua.L_checknumber(L, 1)), f32(lua.L_checknumber(L, 2))}
     game.playfield_dirty_transform = true
     return 0
 }
 
 luaapi_playfield_rotate :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_rotation_rad += f32(lua.L_checknumber(L, 1))
     game.playfield_dirty_transform = true
     return 0
 }
 
 luaapi_playfield_scale :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     game.beatmap.playfield_scale *= f32(lua.L_checknumber(L, 1))
     game.playfield_dirty_transform = true
     return 0
@@ -2977,9 +3145,9 @@ luaapi_shader_static_funcs := []Lua_Function {
 }
 
 luaapi_shader_set_param :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    index := int(lua_int(1))
-    value := f32(lua_number(2))
+    context = lua_scripts.odin_context
+    index := int(lua_int(L, 1))
+    value := f32(lua_number(L, 2))
     if index < 0 || index >= 64 {
         return lua.L_error(L, "Shader.set_param: index must be 0-63")
     }
@@ -2990,12 +3158,12 @@ luaapi_shader_set_param :: proc "c" (L: ^lua.State) -> i32 {
 }
 
 luaapi_shader_set_vec4 :: proc "c" (L: ^lua.State) -> i32 {
-    context = lua_beatmap.odin_context
-    index := int(lua_int(1))
-    x := f32(lua_number(2))
-    y := f32(lua_number(3))
-    z := f32(lua_number(4))
-    w := f32(lua_number(5))
+    context = lua_scripts.odin_context
+    index := int(lua_int(L, 1))
+    x := f32(lua_number(L, 2))
+    y := f32(lua_number(L, 3))
+    z := f32(lua_number(L, 4))
+    w := f32(lua_number(L, 5))
     if index < 0 || index >= 16 {
         return lua.L_error(L, "Shader.set_vec4: index must be 0-15")
     }
@@ -3042,14 +3210,14 @@ luaapi_window_static_funcs := []Lua_Function {
 }
 
 luaapi_window_get_size :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(window.rect.w))
     lua.pushnumber(L, lua.Number(window.rect.h))
     return 2
 }
 
 luaapi_window_get_size_osupx :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     k := playfield_px_per_osupx()
     lua.pushnumber(L, lua.Number(window.rect.w / k))
     lua.pushnumber(L, lua.Number(window.rect.h / k))
@@ -3057,38 +3225,38 @@ luaapi_window_get_size_osupx :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 luaapi_window_px_to_osupx :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    osupx := screenspace_to_playfield_osupx({f32(lua_number(1)), f32(lua_number(2))})
+    context = lua_scripts.odin_context
+    osupx := screenspace_to_playfield_osupx({f32(lua_number(L, 1)), f32(lua_number(L, 2))})
     lua.pushnumber(L, lua.Number(osupx.x))
     lua.pushnumber(L, lua.Number(osupx.y))
     return 2
 }
 
 luaapi_window_osupx_to_px :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    px := playfield_osupx_to_screenspace({f32(lua_number(1)), f32(lua_number(2))})
+    context = lua_scripts.odin_context
+    px := playfield_osupx_to_screenspace({f32(lua_number(L, 1)), f32(lua_number(L, 2))})
     lua.pushnumber(L, lua.Number(px.x))
     lua.pushnumber(L, lua.Number(px.y))
     return 2
 }
 
 luaapi_window_get_pos :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     lua.pushnumber(L, lua.Number(window.rect.x))
     lua.pushnumber(L, lua.Number(window.rect.y))
     return 2
 }
 
 luaapi_window_set_size :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    width, height     := lua_number(1), lua_number(2)
+    context = lua_scripts.odin_context
+    width, height     := lua_number(L, 1), lua_number(L, 2)
     sdl.SetWindowSize(window.handle, i32(width), i32(height))
     return 0
 }
 
 luaapi_window_set_opacity :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    opacity     := lua_number(1)
+    context = lua_scripts.odin_context
+    opacity     := lua_number(L, 1)
     // sdl.SetWindowOpacity(window.handle, f32(opacity))
     bg, ok := slotmap.get(&game.beatmap.drawables, game.beatmap.bg_handle)
     if ok {
@@ -3103,15 +3271,15 @@ luaapi_window_set_opacity :: proc "c" (L: ^lua.State) -> (result: i32) {
 }
 
 luaapi_window_debug :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
+    context = lua_scripts.odin_context
     bg, ok := slotmap.get(&game.beatmap.drawables, game.beatmap.bg_handle)
     lua.pushboolean(L, b32(ok))
     return 1
 }
 
 luaapi_window_set_pos :: proc "c" (L: ^lua.State) -> (result: i32) {
-    context = lua_beatmap.odin_context
-    x, y     := lua_number(1), lua_number(2)
+    context = lua_scripts.odin_context
+    x, y     := lua_number(L, 1), lua_number(L, 2)
     sdl.SetWindowPosition(window.handle, i32(x), i32(y))
     window.rect.x = f32(x)
     window.rect.y = f32(y)

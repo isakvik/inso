@@ -8,6 +8,8 @@ import "core:strconv"
 import "core:strings"
 
 
+DEFAULT_SKIN_PATH :: SKINS_FOLDER + "_default/"
+
 Skin :: struct {
     path: string,
     element_paths: [Skin_Element_Type]string,
@@ -25,7 +27,7 @@ Skin :: struct {
         layered_hit_sounds: bool,
 
         cursor_expand: bool,
-        cursor_rotate: bool,
+        cursor_rotate: bool, 
 
         font_hit_circle_prefix: string,
         font_hit_circle_overlap: f32,
@@ -418,8 +420,6 @@ skin_frame_metrics :: proc(skin_el: Skin_Element_Type, frame: int) -> vec2 {
     return element.frame_metrics[frame - 1]
 }
 
-DEFAULT_SKIN_PATH :: "skins/_default/"
-
 skin_load_elements :: proc(skin: ^Skin) {
     any_missing := false
     for element in Skin_Element_Type {
@@ -674,6 +674,7 @@ discover_skins :: proc(skins_dir: string, alloc: runtime.Allocator = context.all
     clear(&app.skin_reference_names)
 
     dirs, _ := os.read_dir(dir_handle, 256, context.temp_allocator)
+    os.close(dir_handle)
 
     count := 0
     for dir in dirs {

@@ -216,13 +216,20 @@ crash_handler_is_game_process :: proc() -> bool {
     return false
 }
 
+crash_handler_game_command_line :: proc(exe_path: string) -> string {
+    command_line := strings.builder_make(context.temp_allocator)
+    fmt.sbprintf(&command_line, `"%s" --crash-handler`, exe_path)
+    for arg in os.args[1:] do fmt.sbprintf(&command_line, ` "%s"`, arg)
+    return strings.to_string(command_line)
+}
+
 crash_handler_run :: proc() {
     exe_buf: [261]win.WCHAR
     win.GetModuleFileNameW(nil, &exe_buf[0], 260)
 
     // command line must include argv[0] -- windows convention
     exe_path, _ := win.wstring_to_utf8(cstring16(&exe_buf[0]), -1)
-    cmd := fmt.tprintf(`"%s" --crash-handler`, exe_path)
+    cmd := crash_handler_game_command_line(exe_path)
 
     startup_info := win.STARTUPINFOW{ cb = size_of(win.STARTUPINFOW) }
     process_info: win.PROCESS_INFORMATION
@@ -441,7 +448,7 @@ crash_handler_write_log :: proc(
 // crash stats section
 
 _CRASH_HANDLER_ARENA_NAMES := [CRASH_STATS_ARENAS]string{
-    "global", "mapset", "map_data", "drawables", "judgements", "skin", "sound", "script elements", "frame",
+    "global", "mapset", "map_data", "drawables", "judgements", "skin", "sound", "script elements", "replay", "frame",
 }
 
 _CRASH_HANDLER_LAYER_NAMES := [CRASH_STATS_LAYERS]string{

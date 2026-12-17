@@ -163,6 +163,7 @@ _raw_input_thread_proc :: proc "system" (param: rawptr) -> windows.DWORD {
         if idle_end - idle_begin < usb_8khz_interval {
             poll_start = raw_input_thread.last_poll_tsc
         }
+        _raw_input_clear_hidden_queue_entries()
         _raw_input_read_and_queue(poll_start)
     }
 }
@@ -181,6 +182,16 @@ _qpc_now :: proc "contextless" () -> (result: i64) {
 _qpc_frequency :: proc "contextless" () -> (result: i64) {
     windows.QueryPerformanceFrequency(cast(^windows.LARGE_INTEGER)&result)
     return
+}
+
+// note(isak): windows writes some internal bookkeeping messages to this thread's input queue in addition to
+// raw input messages. GetRawInputBuffer doesn't read these at all, and so the queue gradually fills until we
+// start dropping input packets from the queue. PeekMessage/GetMessage processes these packets internally
+_raw_input_clear_hidden_queue_entries :: proc "contextless" () {
+    msg: windows.MSG
+    for windows.PeekMessageW(&msg, nil, 0, windows.WM_INPUT - 1, windows.PM_REMOVE) {
+        windows.DispatchMessageW(&msg)
+    }
 }
 
 // note(isak): sdl's WIN_PollRawInput, so stamps match sdl's
@@ -223,13 +234,6 @@ _raw_input_read_and_queue :: proc "contextless" (poll_start: i64) {
         }
     }
     sync.mutex_unlock(&raw_input_thread.mutex)
-
-    // note(isak): buffered reads bypass the message pump, so they retire through DefRawInputProc instead of
-    // DefWindowProc - same bookkeeping, same leak if it never happens
-    for entry := cast(^windows.RAWINPUT)&buffer[0]; uintptr(entry) < end; entry = windows.NEXTRAWINPUTBLOCK(entry) {
-        retired := cast(windows.PRAWINPUT)entry
-        windows.DefRawInputProc(&retired, 1, size_of(windows.RAWINPUTHEADER))
-    }
 }
 
 _raw_input_queue_mouse :: proc "contextless" (mouse: ^windows.RAWMOUSE, tsc: i64) {

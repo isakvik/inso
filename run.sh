@@ -14,4 +14,4 @@ odin run src \
     -out:build/inso_temp \
     -define:SOKOL_USE_GL=true \
     -o:minimal \
-    -extra-linker-flags:"-Llib/linux/ -Wl,-rpath,\$ORIGIN -ldl -lm"
+    -extra-linker-flags:"-Llib/linux/ -Lvendor/sdl3/ -Wl,-rpath,\$ORIGIN -ldl -lm"

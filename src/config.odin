@@ -61,8 +61,8 @@ User_Configuration :: struct {
 config_load :: proc(path: string) -> (result: User_Configuration) {
     result = config_supply_default()
 
-    m, _, ok := ini.load_map_from_path(path, context.temp_allocator)
-    if !ok do return
+    m, err := ini.load_map_from_path(path, context.temp_allocator)
+    if err != nil do return
 
     get :: proc(pairs: map[string]string, key: string) -> (string, bool) {
         v, ok := pairs[key]

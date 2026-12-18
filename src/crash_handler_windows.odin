@@ -407,8 +407,8 @@ crash_handler_write_log :: proc(
             proc_name, _ = win.wstring_to_utf8(cstring16(&sym.Name[0]), -1, context.temp_allocator)
         }
 
-        line: win.IMAGEHLP_LINE64
-        line.SizeOfStruct = size_of(win.IMAGEHLP_LINE64)
+        line: win.IMAGEHLP_LINEW64
+        line.SizeOfStruct = size_of(win.IMAGEHLP_LINEW64)
         disp32: win.DWORD
         if win.SymGetLineFromAddrW64(process, lookup_addr, &disp32, &line) {
             file, _ := win.wstring_to_utf8(line.FileName, -1, context.temp_allocator)

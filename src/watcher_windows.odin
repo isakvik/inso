@@ -83,14 +83,14 @@ directory_watch_next_file :: proc(watch: ^Directory_Watch) -> (filename: string,
     notify_at := rawptr(uintptr(&watch.notify_buf) + uintptr(watch.buf_offset))
     notify    := (^windows.FILE_NOTIFY_INFORMATION)(notify_at)
 
-    if notify.file_name_length > 0 && notify.file_name_length < windows.MAX_PATH * size_of(windows.wchar_t) {
-        wname := ([^]u16)(&notify.file_name)
-        name_len := notify.file_name_length / size_of(windows.wchar_t)
+    if notify.FileNameLength > 0 && notify.FileNameLength < windows.MAX_PATH * size_of(windows.wchar_t) {
+        wname := ([^]u16)(&notify.FileName)
+        name_len := notify.FileNameLength / size_of(windows.wchar_t)
         for i in 0..<name_len {
             watch.filename_scratch[i] = u8(wname[i])
         }
-        if notify.next_entry_offset != 0 {
-            watch.buf_offset += notify.next_entry_offset
+        if notify.NextEntryOffset != 0 {
+            watch.buf_offset += notify.NextEntryOffset
         } else {
             watch.buf_len = 0
         }

@@ -577,18 +577,12 @@ imgui_update :: proc() {
     }
     imgui.SetItemTooltip("Shift+F5")
 
-    if imgui.SmallButton("mods") do app.mods_window_open = true
-    
     imgui.Separator()
     
     imgui_dropdown_draw(&app.skin_dropdown)
     if imgui.SmallButton("open external##skin") {
         file_dialog_open_skin_folder()
     }
-
-    if imgui.Button("x##cursor_reset") do game.user_config.cursor_size_multiplier = 1.0
-    imgui.SameLine()
-    imgui.SliderFloat("Cursor size##mouse", &game.user_config.cursor_size_multiplier, 0.1, 2.0)
 
     imgui.Separator()
 
@@ -610,12 +604,17 @@ imgui_update :: proc() {
     //imgui.Text("Sound pos: %f ms", f32(sound_get_position_ms(&game.beatmap.music)))
     
     imgui.Separator()
+    if imgui.CollapsingHeader("Mods") do mods_section_draw()
     if imgui.CollapsingHeader("Game") {
         imgui.SliderFloat("Playfield border opacity##vol", &game.user_config.playfield_border_opacity, 0, 1)
 
         if imgui.SliderFloat("Background dim##bgdim", &game.user_config.bg_dim, 0, 1) {
             bg_dim_apply(game.user_config.bg_dim)
         }
+
+        if imgui.Button("x##cursor_reset") do game.user_config.cursor_size_multiplier = 1.0
+        imgui.SameLine()
+        imgui.SliderFloat("Cursor size##mouse", &game.user_config.cursor_size_multiplier, 0.1, 2.0)
 
         if imgui.Checkbox("Use beatmap skin", &game.user_config.use_beatmap_skin) {
             beatmap_open(game.beatmap.map_reference, keep_position = true, reload_assets = false)
@@ -798,7 +797,6 @@ imgui_update :: proc() {
         imgui.TextDisabled(fmt.ctprintf("cursor capture: %s", capture_blocker_names[input.capture_blocker]))
     }
 
-    write_mods_window()
     write_offset_window()
 }
 
@@ -812,81 +810,72 @@ imgui_mod_table_row :: proc(name: cstring, enabled: bool) -> (clicked: bool) {
     return clicked
 }
 
-write_mods_window :: proc() {
-    if !app.mods_window_open do return
-
-    beside_editor_options := imgui.GetWindowPos() + {imgui.GetWindowWidth() + 8, 0}
-    imgui.SetNextWindowPos(beside_editor_options, .FirstUseEver)
-    imgui.SetNextWindowSize({320, 480}, .FirstUseEver)
-    window_flags := imgui.WindowFlags_NoInputs if game.input.rebinding_key != .NONE else imgui.WindowFlags{}
-    if imgui.Begin("Mods", &app.mods_window_open, window_flags) {
-        if imgui.BeginTable("mods", 2, imgui.TableFlags_RowBg | imgui.TableFlags_SizingFixedFit) {
-            for mod in Osu_Mod {
-                if imgui_mod_table_row(osu_mod_table[mod].name, mod in game.mods) {
-                    game.mods ~= {mod}
-                    beatmap_open(game.beatmap.map_reference, true)
-                }
-            }
-            imgui.EndTable()
-        }
-
-        if len(app.custom_mods) > 0 {
-            imgui.SeparatorText("Custom mods")
-            if beatmap_has_script() do imgui.TextDisabled("unavailable, this map has its own script")
-
-            imgui.BeginDisabled(!custom_mods_allowed())
-            table_is_open := false
-            for &mod in app.custom_mods {
-                if !table_is_open {
-                    table_is_open = imgui.BeginTable("custom mods", 2, imgui.TableFlags_RowBg | imgui.TableFlags_SizingFixedFit)
-                }
-                if !table_is_open do break
-
-                if imgui_mod_table_row(mod.name, mod.enabled) {
-                    mod.enabled = !mod.enabled
-                    beatmap_open(game.beatmap.map_reference, true)
-                }
-
-                // note(isak): a column is as wide as its widest cell, and the settings are wider than any mod name
-                if mod.enabled && mod.declared_setting_count > 0 {
-                    imgui.EndTable()
-                    table_is_open = false
-
-                    imgui.Indent()
-                    custom_mod_settings_draw(&mod)
-                    imgui.Unindent()
-                }
-            }
-            if table_is_open do imgui.EndTable()
-            imgui.EndDisabled()
-        }
-
-        if .HALF_TIME in game.mods {
-            if imgui.SliderFloat("Half time rate", &half_time_rate, 0.1, 1.0) {
-                time_rate_recompute()
+mods_section_draw :: proc() {
+    if imgui.BeginTable("mods", 2, imgui.TableFlags_RowBg | imgui.TableFlags_SizingFixedFit) {
+        for mod in Osu_Mod {
+            if imgui_mod_table_row(osu_mod_table[mod].name, mod in game.mods) {
+                game.mods ~= {mod}
+                beatmap_open(game.beatmap.map_reference, true)
             }
         }
-        if .DOUBLE_TIME in game.mods {
-            if imgui.SliderFloat("Double time rate", &double_time_rate, 1.0, 4.0) {
-                time_rate_recompute()
-            }
-        }
-        
-        if .DIFFICULTY_ADJUST in game.mods {
-            for &setting, i in difficulty_adjust_settings {
-                if imgui.Button(fmt.ctprint("x##", difficulty_setting_names[i])) {
-                    setting = map_difficulty_defaults[i]
-                    beatmap_request_reload()
-                }
-                imgui.SameLine()
-                setting_slider: f32 = f32(setting)
-                slider_moved := imgui.SliderFloat(fmt.ctprint(difficulty_setting_names[i]), &setting_slider, -10, 10)
-                if slider_moved do setting = f64(setting_slider)
-                imgui_request_reload_after_slider(slider_moved)
-            }
+        imgui.EndTable()
+    }
+
+    if .HALF_TIME in game.mods {
+        if imgui.SliderFloat("Half time rate", &half_time_rate, 0.1, 1.0) {
+            time_rate_recompute()
         }
     }
-    imgui.End()
+    if .DOUBLE_TIME in game.mods {
+        if imgui.SliderFloat("Double time rate", &double_time_rate, 1.0, 4.0) {
+            time_rate_recompute()
+        }
+    }
+    
+    if .DIFFICULTY_ADJUST in game.mods {
+        for &setting, i in difficulty_adjust_settings {
+            if imgui.Button(fmt.ctprint("x##", difficulty_setting_names[i])) {
+                setting = map_difficulty_defaults[i]
+                beatmap_request_reload()
+            }
+            imgui.SameLine()
+            setting_slider: f32 = f32(setting)
+            slider_moved := imgui.SliderFloat(fmt.ctprint(difficulty_setting_names[i]), &setting_slider, -10, 10)
+            if slider_moved do setting = f64(setting_slider)
+            imgui_request_reload_after_slider(slider_moved)
+        }
+    }
+
+    if len(app.custom_mods) > 0 {
+        imgui.SeparatorText("Custom mods")
+        if beatmap_has_script() do imgui.TextDisabled("unavailable, this map has its own script")
+
+        imgui.BeginDisabled(!custom_mods_allowed())
+        table_is_open := false
+        for &mod in app.custom_mods {
+            if !table_is_open {
+                table_is_open = imgui.BeginTable("custom mods", 2, imgui.TableFlags_RowBg | imgui.TableFlags_SizingFixedFit)
+            }
+            if !table_is_open do break
+
+            if imgui_mod_table_row(mod.name, mod.enabled) {
+                mod.enabled = !mod.enabled
+                beatmap_open(game.beatmap.map_reference, true)
+            }
+
+            // note(isak): a column is as wide as its widest cell, and the settings are wider than any mod name
+            if mod.enabled && mod.declared_setting_count > 0 {
+                imgui.EndTable()
+                table_is_open = false
+
+                imgui.Indent()
+                custom_mod_settings_draw(&mod)
+                imgui.Unindent()
+            }
+        }
+        if table_is_open do imgui.EndTable()
+        imgui.EndDisabled()
+    }
 }
 
 write_offset_window :: proc() {
@@ -934,9 +923,9 @@ handle_debug_ui_events :: proc() {
     if key_is_pressed(.F4) {
         app.debug_display_memory_profiler = !app.debug_display_memory_profiler
         
-        for arena, t in memory.arenas {
+        for &arena, t in memory.arenas {
             fmt.println(fmt.enum_value_to_string(t), " :: ",
-                "used ", arena.total_used,
+                "used ", vmem.arena_total_used(&arena),
                 ", reserved ", arena.total_reserved)
         }
 

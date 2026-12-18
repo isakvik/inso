@@ -242,11 +242,11 @@ _raw_input_queue_mouse :: proc "contextless" (mouse: ^windows.RAWMOUSE, tsc: i64
     if mouse.lLastX != 0 || mouse.lLastY != 0 {
         switch {
         case mouse.usFlags & windows.MOUSE_MOVE_ABSOLUTE != 0:
-            _raw_input_queue(Raw_Input_Event { tsc = tsc, kind = .MOUSE_POSITION, value = _raw_absolute_to_desktop(mouse) })
+            _raw_input_queue(Raw_Input_Event{ tsc = tsc, kind = .MOUSE_POSITION, value = _raw_absolute_to_desktop(mouse) })
         case synthesized:
-            _raw_input_queue(Raw_Input_Event { tsc = tsc, kind = .POINTER_ACTIVITY })
+            _raw_input_queue(Raw_Input_Event{ tsc = tsc, kind = .POINTER_ACTIVITY })
         case:
-            _raw_input_queue(Raw_Input_Event { tsc = tsc, kind = .MOUSE_MOTION, value = { mouse.lLastX, mouse.lLastY } })
+            _raw_input_queue(Raw_Input_Event{ tsc = tsc, kind = .MOUSE_MOTION, value = { mouse.lLastX, mouse.lLastY } })
         }
     }
 

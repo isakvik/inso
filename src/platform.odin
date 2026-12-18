@@ -70,7 +70,6 @@ app: struct {
     audio_device_names: [dynamic]cstring, // note(isak): parallel for imgui
     audio_device_row: map[Audio_Device]int, // note(isak): enumerated device index -> dropdown row
     offset_window_open: bool,
-    mods_window_open: bool,
 
 }
 

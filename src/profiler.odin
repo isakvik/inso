@@ -179,9 +179,9 @@ profiler_push_memory_diag_text :: proc(renderer: ^Renderer) {
     x_inc_max: f32 = min(f32)
     
     // note(isak): arena section
-    for arena, i in memory.arenas {
+    for &arena, i in memory.arenas {
         unit_i: int
-        used_in_units := arena.total_used
+        used_in_units := virtual.arena_total_used(&arena)
         reserved_in_units := arena.total_reserved
 
         if arena.total_reserved > mem.Kilobyte * 10 {

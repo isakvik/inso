@@ -203,6 +203,7 @@ input_platform: struct {
     frame_absolute_activity_tsc: i64,
     frame_relative_activity_tsc: i64,
     frame_pen_events:       int,
+    pen_warp_echo_pending:  bool,
     os_cursor_placed:       bool,
     os_cursor_placed_at:    vec2,
     global_cursor_known:    bool,
@@ -314,6 +315,7 @@ input_pump :: proc(intent: Input_Intent) -> (running: bool) {
         // we just warp the cursor to the os position, same as lazer
         if input_platform.frame_pen_events != 0 && input.ownership == .FOLLOW_OS {
             sdl.WarpMouseInWindow(window.handle, input.cursor.x, input.cursor.y)
+            input_platform.pen_warp_echo_pending = true
         }
     }
     input_apply_mouse_grab(intent.confine_cursor || input_mouse_from_raw_thread())
@@ -452,6 +454,14 @@ input_sdl_event_tsc :: proc(event: ^sdl.Event) -> i64 {
     }
 }
 
+// note(isak): sdl reports our own pen warp as mouse motion. its stamp is newer than the next pen reports' (those use
+// the ~16ms windows message clock), so as a sample it would sort last and drag the cursor back
+input_consume_pen_warp_echo :: proc(position: vec2) -> bool {
+    if !input_platform.pen_warp_echo_pending || position != input.cursor do return false
+    input_platform.pen_warp_echo_pending = false
+    return true
+}
+
 input_collect_sdl_event :: proc(event: ^sdl.Event) -> (running: bool) {
     io := imgui.GetIO()
     tsc := input_sdl_event_tsc(event)
@@ -460,6 +470,8 @@ input_collect_sdl_event :: proc(event: ^sdl.Event) -> (running: bool) {
     #partial switch event.type {
     case .MOUSE_MOTION:
         touch := event.motion.which == sdl.TOUCH_MOUSEID
+        if !touch && input_consume_pen_warp_echo({ event.motion.x, event.motion.y }) do break
+
         if touch {
             input_note_device_activity(tsc, absolute = true)
         } else if !input_platform_tracks_pointer_kind() {

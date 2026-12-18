@@ -41,11 +41,11 @@ time_ms_to_string :: proc(time: f64) -> (result: string) {
         abs_time := abs(time)
         min := math.floor(abs_time / 60000)
         sec := math.mod(math.floor(abs_time / 1000), 60)
-        result = fmt.tprintf("-%.0f:%2.0f:%3.0f", min, sec, math.mod_f64(abs_time, 1000))
+        result = fmt.tprintf("-%.0f:%02.0f:%03.0f", min, sec, math.mod_f64(abs_time, 1000))
     } else {
         min := math.floor(time / 60000)
         sec := math.mod(math.floor(time / 1000), 60)
-        result = fmt.tprintf("%.0f:%2.0f:%3.0f", min, sec, math.mod_f64(time, 1000))
+        result = fmt.tprintf("%.0f:%02.0f:%03.0f", min, sec, math.mod_f64(time, 1000))
     }
     return
 }

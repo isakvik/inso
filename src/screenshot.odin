@@ -1,5 +1,6 @@
 package inso
 
+import "core:c"
 import "base:runtime"
 import "core:fmt"
 import "core:log"
@@ -99,7 +100,7 @@ screenshot_encode_and_write :: proc(job: ^Screenshot_Job) {
         }
     }
 
-    if stbi.write_png(job.path, job.width, job.height, 4, raw_data(job.pixels), i32(row_bytes)) == 0 {
+    if stbi.write_png(job.path, job.width, job.height, 4, raw_data(job.pixels), c.ptrdiff_t(row_bytes)) == 0 {
         log.errorf("screenshot: couldn't write '%s'", job.path)
     }
 }

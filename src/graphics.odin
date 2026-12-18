@@ -437,13 +437,16 @@ drawable_new_expiring :: proc(buf: ^sb.Swap_Buffer(Drawable_Handle), d: Drawable
     return result
 }
 
+ON_BEAT_TOLERANCE :: 1e-6
+
 // note(isak): 1 exactly on the beat, easing off to 0 right before the next. extrapolates the
 // current uninherited timing point in both directions, so it keeps pulsing before the first red line
 beat_proximity_factor :: proc(at_time_ms: f64, tween: Tween = .QUAD_OUT) -> f32 {
     timing_point := &game.active_map.timing_points[game.beatmap.current_timing_point_index_uninherited]
     beat_length := max(timing_point.beat_length, 1)
-    beat_progress := math.mod(at_time_ms - timing_point.time, beat_length) / beat_length
-    if beat_progress < 0 do beat_progress += 1
+    beats_elapsed := (at_time_ms - timing_point.time) / beat_length
+    is_on_the_beat := abs(beats_elapsed - math.round(beats_elapsed)) < ON_BEAT_TOLERANCE
+    beat_progress := 0 if is_on_the_beat else beats_elapsed - math.floor(beats_elapsed)
     return 1 - tween_apply(tween, f32(beat_progress))
 }
 

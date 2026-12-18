@@ -20,8 +20,8 @@ config_import_from_osu :: proc(osu_install_path: string) {
         return
     }
 
-    m, _, ok := ini.load_map_from_path(cfg_path, context.temp_allocator)
-    if !ok {
+    m, err := ini.load_map_from_path(cfg_path, context.temp_allocator)
+    if err != nil {
         notify_warn("osu import: couldn't read '%s'", cfg_path)
         return
     }

@@ -3,6 +3,7 @@ package inso
 
 import win "core:sys/windows"
 import "core:fmt"
+import "core:mem/virtual"
 import gl "vendor:OpenGL"
 
 CRASH_STATS_ARENAS :: 10
@@ -131,9 +132,9 @@ crash_stats_write :: proc(frame_count: u64, dt_ms: f64) {
 
     s.free_phys_memory_mb = get_free_phys_memory() / (1024 * 1024)
 
-    for arena, t in memory.arenas {
+    for &arena, t in memory.arenas {
         i := int(t)
-        used := i64(arena.total_used)
+        used := i64(virtual.arena_total_used(&arena))
         s.arena_current[i] = used
         s.arena_peak[i]    = max(s.arena_peak[i], used)
     }

@@ -194,7 +194,7 @@ hitobject_on_click :: proc(hobj: ^Hitobject, click_time: f64, slider_locked_key:
         if hobj.type == .SLIDER {
             result = slider_on_click(hobj, result, time_error_ms, click_time, slider_locked_key)
         } else {
-            result = judgement_new(hobj, result, time_error_ms)
+            result = judgement_new(hobj, result, time_error_ms, click_time)
             hobj.flags |= {.HAS_RESULT, .EXPIRED}
         }
 
@@ -323,7 +323,7 @@ spinner_process_expiry :: proc(hobj: ^Hitobject, map_time: f64) -> (expired: boo
 hitcircle_process_expiry :: proc(hobj: ^Hitobject, map_time: f64) -> (expired: bool) {
     end_time := hobj.end_time_ms + hitobject_timing_windows(hobj).ok
     if end_time < map_time {
-        final := judgement_new(hobj, .MISS, end_time - hobj.end_time_ms)
+        final := judgement_new(hobj, .MISS, end_time - hobj.end_time_ms, end_time)
         judgement_new_drawable(hobj)
         hitobject_emit_phase_transition(hobj, final == .MISS ? .MISS : .HIT)
         hobj.flags &~= {.VISIBLE}

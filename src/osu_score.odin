@@ -10,15 +10,14 @@ JUDGEMENT_DISPLAY_DURATION :: 1100
 
 // note(isak): the returned judgement is what actually landed - the lua filter may have overwritten
 // it, and callers must key their feedback (hitsounds, flags, phase transitions) off the return value
-judgement_new :: proc(hobj: ^Hitobject, type: Judgement_Type, time_error_ms: f64) -> Judgement_Type {
+judgement_new :: proc(hobj: ^Hitobject, type: Judgement_Type, time_error_ms, judged_at_ms: f64) -> Judgement_Type {
     lua_scripts.in_judgement_dispatch = true
     defer lua_scripts.in_judgement_dispatch = false
 
     result, error_ms := lua_beatmap_validate_judgement(hobj.index, type, time_error_ms)
 
-    time := beatmap_music_time_ms(&game.beatmap)
     hobj.judgement_index = int(game.beatmap.judgements.len)
-    queue.append(&game.beatmap.judgements, Judgement{ result, time, error_ms, hobj.index })
+    queue.append(&game.beatmap.judgements, Judgement{ result, judged_at_ms, error_ms, hobj.index })
 
     score_apply_judgement(hobj.type, result, error_ms)
     lua_beatmap_on_judgement(hobj.index, result, error_ms)

@@ -89,14 +89,16 @@ slider_ball_angle_at :: proc(hobj: ^Hitobject, map_time: f64) -> f32 {
 slider_process :: proc(hobj: ^Hitobject, map_time: f64, play_input_steps: []Osu_Input_Step) -> (expired: bool) {
     slider := &hobj.slider_state
 
+    head_window_end_ms := hobj.start_time_ms + hitobject_timing_windows(hobj).ok
+
     // note(isak): one-time head miss check once the miss window has passed without a click
     if .HEAD_HIT in slider.flags {
         slider.flags |= {.HEAD_CHECKED}
     }
-    else if .HEAD_CHECKED not_in slider.flags && map_time > hobj.start_time_ms + hitobject_timing_windows(hobj).ok {
+    else if .HEAD_CHECKED not_in slider.flags && map_time > head_window_end_ms {
         slider.flags |= {.HEAD_CHECKED}
-        slider.head_clicked_at_ms = hobj.start_time_ms + hitobject_timing_windows(hobj).ok
-        final_head := judgement_new(hobj, .SLIDER_HEAD_MISS, hitobject_timing_windows(hobj).ok)
+        slider.head_clicked_at_ms = head_window_end_ms
+        final_head := judgement_new(hobj, .SLIDER_HEAD_MISS, hitobject_timing_windows(hobj).ok, head_window_end_ms)
         if final_head != .SLIDER_HEAD_MISS && final_head != .MISS {
             slider.flags |= {.HEAD_HIT}
         }
@@ -142,7 +144,7 @@ slider_on_click :: proc(hobj: ^Hitobject, result: Judgement_Type, timing_error_m
     case .GOOD: slider_head_judgement = .SLIDER_HEAD_GOOD
     case .MARVELOUS: slider_head_judgement = .SLIDER_HEAD_MARVELOUS
     }
-    final := judgement_new(hobj, slider_head_judgement, timing_error_ms)
+    final := judgement_new(hobj, slider_head_judgement, timing_error_ms, click_time)
 
     if final != .SLIDER_HEAD_MISS && final != .MISS {
         slider.flags |= {.HEAD_HIT, .HEAD_CHECKED}
@@ -166,9 +168,9 @@ slider_on_click :: proc(hobj: ^Hitobject, result: Judgement_Type, timing_error_m
 
 // note(isak): commits a scorepoint judgement and reports whether one actually landed - the lua
 // filter can overturn it in either direction, so hit feedback keys off the committed result
-slider_scorepoint_judge :: proc(hobj: ^Hitobject, intended: Judgement_Type) -> (hit: bool) {
+slider_scorepoint_judge :: proc(hobj: ^Hitobject, intended: Judgement_Type, judged_at_ms: f64) -> (hit: bool) {
     slider := &hobj.slider_state
-    final := judgement_new(hobj, intended, 0)
+    final := judgement_new(hobj, intended, 0, judged_at_ms)
     #partial switch final {
     case .SLIDER_SMALL_SCOREPOINT, .SLIDER_LARGE_SCOREPOINT:
         hit = true
@@ -177,13 +179,13 @@ slider_scorepoint_judge :: proc(hobj: ^Hitobject, intended: Judgement_Type) -> (
     if hit {
         slider.hit_judgement_count += 1
     } else {
-        slider.scorepoint_missed_at = beatmap_music_time_ms(&game.beatmap)
+        slider.scorepoint_missed_at = judged_at_ms
     }
     return hit
 }
 
-slider_repeat_judge :: proc(hobj: ^Hitobject, repeat_index: int, intended: Judgement_Type) -> (hit: bool) {
-    hit = slider_scorepoint_judge(hobj, intended)
+slider_repeat_judge :: proc(hobj: ^Hitobject, repeat_index: int, intended: Judgement_Type, judged_at_ms: f64) -> (hit: bool) {
+    hit = slider_scorepoint_judge(hobj, intended, judged_at_ms)
     hobj.slider_state.last_repeat_hit_per_end[repeat_index % 2] = hit
     return hit
 }
@@ -270,12 +272,12 @@ slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down
             for i in 0..<slider.contingency_window_scorepoint_count {
                 is_repeat := slider.contingency_window_scorepoints & {i} > {}
                 if is_repeat {
-                    if slider_repeat_judge(hobj, contingency_repeat_edge - 1, .SLIDER_LARGE_SCOREPOINT) {
+                    if slider_repeat_judge(hobj, contingency_repeat_edge - 1, .SLIDER_LARGE_SCOREPOINT, map_time) {
                         slider_play_edge_hitsound(hobj, contingency_repeat_edge)
                     }
                     contingency_repeat_edge += 1
                 } else {
-                    if slider_scorepoint_judge(hobj, .SLIDER_SMALL_SCOREPOINT) {
+                    if slider_scorepoint_judge(hobj, .SLIDER_SMALL_SCOREPOINT, map_time) {
                         slider.tick_hits[contingency_tick_index - 1] = true
                         // note(isak): contingency ticks fit inside the head timing window, so they're all
                         // on the first (forward) traversal
@@ -286,7 +288,7 @@ slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down
             }
         } else {
             for i in 0..<slider.contingency_window_scorepoint_count {
-                slider_scorepoint_judge(hobj, .SLIDER_SCOREPOINT_MISS)
+                slider_scorepoint_judge(hobj, .SLIDER_SCOREPOINT_MISS, map_time)
             }
         }
         slider.contingency_window_scorepoint_count = 0
@@ -329,7 +331,7 @@ slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down
             slider.checked_path_ticks_count += 1
             
             if is_tracking && head_checked {
-                if slider_scorepoint_judge(hobj, .SLIDER_SMALL_SCOREPOINT) {
+                if slider_scorepoint_judge(hobj, .SLIDER_SMALL_SCOREPOINT, map_time) {
                     tick_geometric := heading_back ? slider.tick_count + 1 - slider.checked_path_ticks_count : slider.checked_path_ticks_count
                     slider.tick_hits[tick_geometric - 1] = true
                     slider_play_tick_hitsound(hobj, slider.checked_repeats_count, slider.checked_path_ticks_count)
@@ -340,7 +342,7 @@ slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down
                 }
                 slider.contingency_window_scorepoint_count += 1
             } else {
-                slider_scorepoint_judge(hobj, .SLIDER_SCOREPOINT_MISS)
+                slider_scorepoint_judge(hobj, .SLIDER_SCOREPOINT_MISS, map_time)
             }
         }
         
@@ -352,7 +354,7 @@ slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down
 
             repeat_index := slider.checked_repeats_count - 1
             if is_tracking && head_checked {
-                if slider_repeat_judge(hobj, repeat_index, .SLIDER_LARGE_SCOREPOINT) {
+                if slider_repeat_judge(hobj, repeat_index, .SLIDER_LARGE_SCOREPOINT, map_time) {
                     slider_play_edge_hitsound(hobj, slider.checked_repeats_count)
                 }
             } else if .HEAD_CONTINGENCY_WINDOW_PASSED not_in slider.flags {
@@ -363,7 +365,7 @@ slider_step :: proc(hobj: ^Hitobject, map_time: f64, cursor_osupx: vec2, k1_down
                 }
                 slider.contingency_window_scorepoint_count += 1
             } else {
-                slider_repeat_judge(hobj, repeat_index, .SLIDER_SCOREPOINT_MISS)
+                slider_repeat_judge(hobj, repeat_index, .SLIDER_SCOREPOINT_MISS, map_time)
             }
         }
     }
@@ -385,13 +387,16 @@ slider_sync_slide_sounds :: proc(hobj: ^Hitobject, map_time: f64) {
 slider_finalize :: proc(hobj: ^Hitobject) {
     slider := &hobj.slider_state
 
+    // note(isak): the head of a very short slider can still be open when the body ends
+    finished_at_ms := max(hobj.end_time_ms, slider.head_clicked_at_ms)
+
     if .END_TRACKED in slider.flags {
-        if slider_scorepoint_judge(hobj, .SLIDER_LARGE_SCOREPOINT) {
+        if slider_scorepoint_judge(hobj, .SLIDER_LARGE_SCOREPOINT, finished_at_ms) {
             // note(isak): the tail is the last edge, index path_travel_count
             slider_play_edge_hitsound(hobj, slider.path_travel_count)
         }
     } else {
-        slider_scorepoint_judge(hobj, .SLIDER_END_MISS)
+        slider_scorepoint_judge(hobj, .SLIDER_END_MISS, finished_at_ms)
     }
 
     slider_stop_slide_sounds(slider)
@@ -410,7 +415,7 @@ slider_finalize :: proc(hobj: ^Hitobject) {
     case:              result = .MISS
     }
 
-    final := judgement_new(hobj, result, 0)
+    final := judgement_new(hobj, result, 0, finished_at_ms)
     judgement_new_drawable(hobj)
     hitobject_emit_phase_transition(hobj, final == .MISS ? .MISS : .HIT)
     slider.flags |= {.FINALIZED}

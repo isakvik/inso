@@ -500,7 +500,6 @@ imgui_request_reload_after_slider :: proc(slider_moved: bool) {
     if slider_moved || (reload_pending && is_held) do beatmap_request_reload()
 }
 
-// note(isak): must not reload directly, the mod redeclares its settings while we'd be looping over them
 custom_mod_settings_draw :: proc(mod: ^Custom_Mod) {
     imgui.PushID(mod.name)
     defer imgui.PopID()
@@ -658,8 +657,7 @@ imgui_update :: proc() {
     }
     if imgui.CollapsingHeader("Audio") {
         if len(audio.devices) > 0 {
-            // note(isak): only follow the used device while audio is actually up; on a failed
-            // switch the dropdown stays on the device the user picked for better UX
+            // note(isak): only follow the used device while audio is actually up
             if audio.ready {
                 app.audio_device_dropdown.selected = app.audio_device_row[audio.device_index]
             }
@@ -863,7 +861,6 @@ mods_section_draw :: proc() {
                 beatmap_open(game.beatmap.map_reference, true)
             }
 
-            // note(isak): a column is as wide as its widest cell, and the settings are wider than any mod name
             if mod.enabled && mod.declared_setting_count > 0 {
                 imgui.EndTable()
                 table_is_open = false
@@ -1024,7 +1021,7 @@ process_builtin_shader_changes :: proc(watch: ^Directory_Watch) {
         for &shader in window.shaders.data[:len(Builtin_Shader_Slot)] {
             shader_reinit(&shader)
         }
-        // note(isak): mapset custom shaders may share a builtin VS, so reinit them too
+        // note(isak): mapset custom shaders may use a builtin VS, so reinit them too
         mapset_reinit_custom_shaders(game.active_mapset)
 
         notify_info("reloaded mapset shaders")

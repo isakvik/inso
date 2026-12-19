@@ -288,7 +288,7 @@ beatmap_rewind_timeline :: proc(beatmap: ^Beatmap) {
 
 BEATMAP_RELOAD_SETTLE_DELAY_S :: 0.25
 
-// note(isak): for settings that only apply on a reload. asking again pushes it back, so dragging a slider
+// note(isak): for settings that only apply on a reload. asking again resets the timer, so dragging a slider
 // reloads once at the end instead of every frame
 beatmap_request_reload :: proc() {
     game.beatmap_reload_deadline_s = time_s_since_beginning_of_program() + BEATMAP_RELOAD_SETTLE_DELAY_S
@@ -309,8 +309,7 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
         ref.folder_path == game.beatmap.map_reference.folder_path &&
         ref.osu_filename == game.beatmap.map_reference.osu_filename
 
-    // note(isak): forced strings live in the MAPSET arena, so get them out of user_config
-    // before any teardown can reset it
+    // note(isak): forced setting strings live in the MAPSET arena, so get them out of user_config before reset
     config_force_revert()
 
     music := game.beatmap.music
@@ -335,8 +334,8 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
             game.beatmap.map_reference,
             len(app.map_references) > 0 ? app.map_references[0] : Map_Reference{},
         }
-        // note(isak): substituting a different map is a dev convenience only - a tournament client
-        // must play exactly the requested map, or abort where production can see it during setup
+        // note(isak): using a fallback is only for debug convenience in normal mode. in tournament mode we must
+        // load the requested beatmap or visibly fail
         try_refs := fallback_refs[:1] if game.tournament_client else fallback_refs[:]
         opened: bool
         try_loop: for try_ref, i in try_refs {
@@ -390,10 +389,9 @@ beatmap_open :: proc(ref: Map_Reference, keep_position: bool = false, reload_ass
         time_s_since_beginning_of_program() - load_start)
 
     if keep_position {
-        // note(isak): music_time_before_load is the raw playhead, so restore the audio position
-        // directly rather than through the master-time beatmap_seek - this is an exact round-trip.
-        // the music is still paused here, and a paused read-back lags by the output latency, so the
-        // interpolator only gets primed and the playhead takes the exact value
+        // note(isak): music_time_before_load caches the playhead since reading it via the sound API
+        // shifts the playhead by the output latency. this fixes a bug where reloads would move the playhead
+        // while paused
         if music_time_before_load >= 0 {
             sound_set_position_ms(&game.beatmap.music, music_time_before_load)
             _ = beatmap_music_position_interpolated_ms(&game.beatmap)
@@ -491,8 +489,6 @@ beatmap_reset_object_state :: proc(beatmap: ^Beatmap) {
     }
     sb.reset(&beatmap.judgement_expiring_gfx)
 
-    // note(isak): followpoints are immediate-mode (no drawables to rewind), but the forward-only cursor
-    // must rewind to the start so it can re-scan toward the seek target
     beatmap.followpoint_cursor = 0
 
     for &hobj in beatmap.hitobjects {
@@ -501,8 +497,6 @@ beatmap_reset_object_state :: proc(beatmap: ^Beatmap) {
         }
     }
 
-    // note(isak): every judgement_index was just zeroed, so the old entries are unreachable -
-    // truncate back to the null sentinel and re-judge from scratch
     queue.clear(&beatmap.judgements)
     queue.append(&beatmap.judgements, null_judgement)
     beatmap.score = {}

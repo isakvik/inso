@@ -2,7 +2,6 @@
 setlocal EnableDelayedExpansion
 
 if not exist build mkdir build
-if not exist "build\bass.dll" xcopy ".\lib\windows\*.dll" ".\build" /D /Y /I
 if not exist "build\Roboto-Regular.ttf" copy ".\data\Roboto-Regular.ttf" ".\build\Roboto-Regular.ttf" /Y
 
 set exec_name=inso.exe
@@ -22,6 +21,8 @@ tasklist /FI "IMAGENAME eq %exec_name%" | find /I "%exec_name%" >nul
 if %ERRORLEVEL% equ 0 (
     taskkill /IM %exec_name% /F /T > nul
 )
+
+xcopy ".\lib\windows\*.dll" ".\build" /D /Q /Y /I
 
 odin build ./src -collection:dep=vendor -linker:radlink -debug -out:build/%exec_name% -define:SOKOL_USE_GL=true -define:VERSION=%VERSION% -extra-linker-flags:"icons\inso.res"
 set BUILD_ERR=%ERRORLEVEL%
